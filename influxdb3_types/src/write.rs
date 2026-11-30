@@ -98,10 +98,10 @@ impl Precision {
     /// Guess precision based off of a given timestamp.
     // Note that this will fail in June 2128, but that's not our problem
     fn guess_precision(timestamp: TimestampNoUnits) -> Precision {
-        const NANO_SECS_PER_SEC: i64 = 1_000_000_000;
+        const NANO_SECS_PER_SEC: u64 = 1_000_000_000;
         // Get the absolute value of the timestamp so we can work with negative
         // numbers
-        let val = timestamp.abs() / NANO_SECS_PER_SEC;
+        let val = timestamp.unsigned_abs() / NANO_SECS_PER_SEC;
 
         if val < 5 {
             // If the time sent to us is in seconds then this will be a number less than
