@@ -223,6 +223,7 @@ func (s *Service) CreateVariable(ctx context.Context, v *influxdb.Variable) erro
 func (s *Service) ReplaceVariable(ctx context.Context, v *influxdb.Variable) error {
 	return s.kv.Update(ctx, func(tx Tx) error {
 		if found, _ := s.findVariableByID(ctx, tx, v.ID); found != nil {
+			v.OrganizationID = found.OrganizationID
 			return s.putVariable(ctx, tx, v, PutUpdate())
 		}
 		return s.putVariable(ctx, tx, v, PutNew())
