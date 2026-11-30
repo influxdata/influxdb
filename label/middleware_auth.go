@@ -80,13 +80,16 @@ func (s *AuthedLabelService) FindResourceLabels(ctx context.Context, filter infl
 	return ls, err
 }
 
-// UpdateLabel checks to see if the authorizer on context has write access to the label provided.
+// UpdateLabel checks to see if the authorizer on context has read and write access to the label provided.
 func (s *AuthedLabelService) UpdateLabel(ctx context.Context, id platform.ID, upd influxdb.LabelUpdate) (*influxdb.Label, error) {
 	l, err := s.s.FindLabelByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if _, _, err := authorizer.AuthorizeWrite(ctx, influxdb.LabelsResourceType, l.ID, l.OrgID); err != nil {
+		return nil, err
+	}
+	if _, _, err := authorizer.AuthorizeRead(ctx, influxdb.LabelsResourceType, l.ID, l.OrgID); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateLabel(ctx, id, upd)

@@ -84,6 +84,10 @@ func (s *authMW) UpdateStack(ctx context.Context, upd StackUpdate) (Stack, error
 	if err != nil {
 		return Stack{}, err
 	}
+	err = s.authAgent.OrgPermissions(ctx, stack.OrgID, influxdb.ReadAction)
+	if err != nil {
+		return Stack{}, err
+	}
 	return s.next.UpdateStack(ctx, upd)
 }
 

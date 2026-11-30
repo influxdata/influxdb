@@ -549,8 +549,8 @@ func TestDashboardService_WriteDashboardCell(t *testing.T) {
 		DashboardService influxdb.DashboardService
 	}
 	type args struct {
-		permission influxdb.Permission
-		orgID      platform.ID
+		permissions []influxdb.Permission
+		orgID       platform.ID
 	}
 	type wants struct {
 		err error
@@ -591,11 +591,20 @@ func TestDashboardService_WriteDashboardCell(t *testing.T) {
 			},
 			args: args{
 				orgID: 10,
-				permission: influxdb.Permission{
-					Action: "write",
-					Resource: influxdb.Resource{
-						Type:  influxdb.DashboardsResourceType,
-						OrgID: influxdbtesting.IDPtr(10),
+				permissions: []influxdb.Permission{
+					{
+						Action: "write",
+						Resource: influxdb.Resource{
+							Type:  influxdb.DashboardsResourceType,
+							OrgID: influxdbtesting.IDPtr(10),
+						},
+					},
+					{
+						Action: "read",
+						Resource: influxdb.Resource{
+							Type:  influxdb.DashboardsResourceType,
+							OrgID: influxdbtesting.IDPtr(10),
+						},
 					},
 				},
 			},
@@ -632,13 +641,13 @@ func TestDashboardService_WriteDashboardCell(t *testing.T) {
 			},
 			args: args{
 				orgID: 10,
-				permission: influxdb.Permission{
+				permissions: []influxdb.Permission{{
 					Action: "write",
 					Resource: influxdb.Resource{
 						Type: influxdb.DashboardsResourceType,
 						ID:   influxdbtesting.IDPtr(100),
 					},
-				},
+				}},
 			},
 			wants: wants{
 				err: &errors.Error{
@@ -654,7 +663,7 @@ func TestDashboardService_WriteDashboardCell(t *testing.T) {
 			s := authorizer.NewDashboardService(tt.fields.DashboardService)
 
 			ctx := context.Background()
-			ctx = influxdbcontext.SetAuthorizer(ctx, mock.NewMockAuthorizer(false, []influxdb.Permission{tt.args.permission}))
+			ctx = influxdbcontext.SetAuthorizer(ctx, mock.NewMockAuthorizer(false, tt.args.permissions))
 
 			err := s.AddDashboardCell(ctx, 1, &influxdb.Cell{}, influxdb.AddDashboardCellOptions{})
 			influxdbtesting.ErrorsEqual(t, err, tt.wants.err)
@@ -672,6 +681,28 @@ func TestDashboardService_WriteDashboardCell(t *testing.T) {
 			influxdbtesting.ErrorsEqual(t, err, tt.wants.err)
 		})
 	}
+}
+
+func TestDashboardService_UpdateDashboardCellRequiresRead(t *testing.T) {
+	s := authorizer.NewDashboardService(&mock.DashboardService{
+		FindDashboardByIDF: func(ctx context.Context, id platform.ID) (*influxdb.Dashboard, error) {
+			return &influxdb.Dashboard{ID: id, OrganizationID: 10}, nil
+		},
+	})
+	ctx := influxdbcontext.SetAuthorizer(context.Background(), mock.NewMockAuthorizer(false, []influxdb.Permission{{
+		Action:   "write",
+		Resource: influxdb.Resource{Type: influxdb.DashboardsResourceType, OrgID: influxdbtesting.IDPtr(10)},
+	}}))
+	wantErr := &errors.Error{
+		Msg:  "read:orgs/000000000000000a/dashboards/0000000000000001 is unauthorized",
+		Code: errors.EUnauthorized,
+	}
+
+	_, err := s.UpdateDashboardCell(ctx, 1, 2, influxdb.CellUpdate{})
+	influxdbtesting.ErrorsEqual(t, err, wantErr)
+
+	_, err = s.UpdateDashboardCellView(ctx, 1, 2, influxdb.ViewUpdate{})
+	influxdbtesting.ErrorsEqual(t, err, wantErr)
 }
 
 func TestDashboardService_FindDashboardCellView(t *testing.T) {

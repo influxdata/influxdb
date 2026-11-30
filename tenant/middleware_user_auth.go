@@ -64,9 +64,12 @@ func (s *AuthedUserService) CreateUser(ctx context.Context, o *influxdb.User) er
 	return s.s.CreateUser(ctx, o)
 }
 
-// UpdateUser checks to see if the authorizer on context has write access to the user provided.
+// UpdateUser checks to see if the authorizer on context has read and write access to the user provided.
 func (s *AuthedUserService) UpdateUser(ctx context.Context, id platform.ID, upd influxdb.UserUpdate) (*influxdb.User, error) {
 	if _, _, err := authorizer.AuthorizeWriteResource(ctx, influxdb.UsersResourceType, id); err != nil {
+		return nil, err
+	}
+	if _, _, err := authorizer.AuthorizeReadResource(ctx, influxdb.UsersResourceType, id); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateUser(ctx, id, upd)

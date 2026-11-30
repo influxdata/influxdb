@@ -107,6 +107,9 @@ func (s *DashboardService) UpdateDashboardCell(ctx context.Context, dashboardID 
 	if _, _, err := AuthorizeWrite(ctx, influxdb.DashboardsResourceType, dashboardID, b.OrganizationID); err != nil {
 		return nil, err
 	}
+	if _, _, err := AuthorizeRead(ctx, influxdb.DashboardsResourceType, dashboardID, b.OrganizationID); err != nil {
+		return nil, err
+	}
 	return s.s.UpdateDashboardCell(ctx, dashboardID, cellID, upd)
 }
 
@@ -127,6 +130,9 @@ func (s *DashboardService) UpdateDashboardCellView(ctx context.Context, dashboar
 		return nil, err
 	}
 	if _, _, err := AuthorizeWrite(ctx, influxdb.DashboardsResourceType, dashboardID, b.OrganizationID); err != nil {
+		return nil, err
+	}
+	if _, _, err := AuthorizeRead(ctx, influxdb.DashboardsResourceType, dashboardID, b.OrganizationID); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateDashboardCellView(ctx, dashboardID, cellID, upd)

@@ -99,13 +99,16 @@ func (s *LabelService) CreateLabelMapping(ctx context.Context, m *influxdb.Label
 	return s.s.CreateLabelMapping(ctx, m)
 }
 
-// UpdateLabel checks to see if the authorizer on context has write access to the label provided.
+// UpdateLabel checks to see if the authorizer on context has read and write access to the label provided.
 func (s *LabelService) UpdateLabel(ctx context.Context, id platform.ID, upd influxdb.LabelUpdate) (*influxdb.Label, error) {
 	l, err := s.s.FindLabelByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if _, _, err := AuthorizeWrite(ctx, influxdb.LabelsResourceType, l.ID, l.OrgID); err != nil {
+		return nil, err
+	}
+	if _, _, err := AuthorizeRead(ctx, influxdb.LabelsResourceType, l.ID, l.OrgID); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateLabel(ctx, id, upd)
