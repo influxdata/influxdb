@@ -357,3 +357,16 @@ fn test_to_nanos_default_truncation() {
     assert_eq!(Precision::Second.to_nanos(None, 0).unwrap(), 0);
     assert_eq!(Precision::Millisecond.to_nanos(None, 0).unwrap(), 0);
 }
+
+#[test]
+fn test_auto_precision_handles_i64_min_without_overflow() {
+    assert_eq!(Precision::guess_precision(i64::MIN), Precision::Nanosecond);
+    assert_eq!(
+        Precision::Auto.to_nanos(Some(i64::MIN), 0).unwrap(),
+        i64::MIN
+    );
+    assert_eq!(
+        Precision::guess_precision(i64::MIN + 1),
+        Precision::Nanosecond
+    );
+}
