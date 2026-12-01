@@ -94,11 +94,56 @@ EOF
   systemctl restart telegraf
 }
 
-install_go() {
-  # install golang latest version
-  go_endpoint="go1.17.11.linux-amd64.tar.gz"
+comparisons_module="github.com/influxdata/influxdb-comparisons"
 
-  wget "https://dl.google.com/go/$go_endpoint" -O "$working_dir/$go_endpoint"
+install_go() {
+  # Install the Go version specified by the go.mod of influxdb-comparisons
+  # (the toolchain directive if present, otherwise the go directive) so its
+  # cmds are built with the Go it is tested with. install_go_bins installs
+  # that same version (comparisons_version).
+  #
+  # Note: the influxdb-comparisons cmds (data generator, loader, query
+  # benchmarker) are built with the Go version influxdb-comparisons
+  # specifies, so upgrading Go there can change perf-test results
+  # independent of influxdb. To check, rerun with an older
+  # influxdb-comparisons by setting COMPARISONS_VERSION (a module version,
+  # commit hash or branch; default: latest) in vars.sh, e.g. by adding to the
+  # perf-test job in .circleci/config.yml:
+  #   echo 'export COMPARISONS_VERSION=<commit>' >> vars.sh
+  # The version's go.mod must specify Go 1.21 or newer, since older Go cannot
+  # install yq.
+  local proxy="https://proxy.golang.org/${comparisons_module}"
+  local info_url="${proxy}/@latest"
+  if [[ -n "${COMPARISONS_VERSION:-}" ]] ; then
+    info_url="${proxy}/@v/${COMPARISONS_VERSION}.info"
+  fi
+  comparisons_version="$(curl -fsSL "$info_url" | jq -r .Version)"
+  if [[ -z "$comparisons_version" || "$comparisons_version" == null ]] ; then
+    echo "ERROR: could not determine version of $comparisons_module (COMPARISONS_VERSION=${COMPARISONS_VERSION:-latest})" >&2
+    exit 1
+  fi
+  local go_version
+  go_version="$(curl -fsSL "${proxy}/@v/${comparisons_version}.mod" | awk '$1 == "toolchain" { tc = substr($2, 3) } $1 == "go" { gv = $2 } END { print (tc != "" ? tc : gv) }')"
+  if [[ -z "$go_version" ]] ; then
+    echo "ERROR: could not determine go version from $comparisons_module@$comparisons_version go.mod" >&2
+    exit 1
+  fi
+  # Since go 1.21, releases are named X.Y.Z, so a 'go X.Y' directive refers
+  # to the X.Y.0 release (earlier X.Y releases were named goX.Y)
+  if [[ "$go_version" =~ ^1\.([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 21 )) ; then
+    go_version="${go_version}.0"
+  fi
+  go_endpoint="go${go_version}.linux-amd64.tar.gz"
+
+  # verify the download against the checksum published by go.dev
+  go_sha256="$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg f "$go_endpoint" '.[].files[] | select(.filename == $f) | .sha256')"
+  if [[ -z "$go_sha256" ]] ; then
+    echo "ERROR: could not find sha256 for $go_endpoint" >&2
+    exit 1
+  fi
+  curl -fsSL "https://dl.google.com/go/$go_endpoint" -o "$working_dir/$go_endpoint"
+  echo "$go_sha256  $working_dir/$go_endpoint" | sha256sum -c -
+
   rm -rf /usr/local/go
   tar -C /usr/local -xzf "$working_dir/$go_endpoint"
 
@@ -113,11 +158,12 @@ install_go() {
 }
 
 install_go_bins() {
-  # install influxdb-comparisons cmds
-  go install github.com/influxdata/influxdb-comparisons/cmd/bulk_data_gen@latest
-  go install github.com/influxdata/influxdb-comparisons/cmd/bulk_load_influx@latest
-  go install github.com/influxdata/influxdb-comparisons/cmd/bulk_query_gen@latest
-  go install github.com/influxdata/influxdb-comparisons/cmd/query_benchmarker_influxdb@latest
+  # install influxdb-comparisons cmds (comparisons_version is set by
+  # install_go)
+  go install "${comparisons_module}/cmd/bulk_data_gen@${comparisons_version}"
+  go install "${comparisons_module}/cmd/bulk_load_influx@${comparisons_version}"
+  go install "${comparisons_module}/cmd/bulk_query_gen@${comparisons_version}"
+  go install "${comparisons_module}/cmd/query_benchmarker_influxdb@${comparisons_version}"
   # install yq
   go install github.com/mikefarah/yq/v4@v4.23.1
 }
