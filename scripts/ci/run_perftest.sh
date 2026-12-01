@@ -165,7 +165,7 @@ install_go_bins() {
   go install "${comparisons_module}/cmd/bulk_query_gen@${comparisons_version}"
   go install "${comparisons_module}/cmd/query_benchmarker_influxdb@${comparisons_version}"
   # install yq
-  go install github.com/mikefarah/yq/v4@v4.23.1
+  go install github.com/mikefarah/yq/v4@v4.54.3
 }
 
 install_influx_tools() {
