@@ -110,8 +110,8 @@ func (ts *taskServiceValidator) UpdateTask(ctx context.Context, id platform.ID, 
 	span, ctx := tracing.StartSpanFromContext(ctx)
 	defer span.Finish()
 
-	// Unauthenticated task lookup, to identify the task's organization.
-	task, err := ts.TaskService.FindTaskByID(ctx, id)
+	// A PATCH returns the updated task, so updating requires read as well as write.
+	task, err := ts.FindTaskByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"github.com/influxdata/influxdb/v2"
 	"github.com/influxdata/influxdb/v2/authorizer"
 	"github.com/influxdata/influxdb/v2/kit/platform"
+	"github.com/influxdata/influxdb/v2/kit/platform/errors"
 )
 
 var _ influxdb.LabelService = (*AuthedLabelService)(nil)
@@ -116,6 +117,9 @@ func (s *AuthedLabelService) CreateLabelMapping(ctx context.Context, m *influxdb
 	if _, _, err := authorizer.AuthorizeWrite(ctx, m.ResourceType, m.ResourceID, l.OrgID); err != nil {
 		return err
 	}
+	if err := s.requireResourceInOrg(ctx, m, l.OrgID); err != nil {
+		return err
+	}
 	return s.s.CreateLabelMapping(ctx, m)
 }
 
@@ -132,4 +136,16 @@ func (s *AuthedLabelService) DeleteLabelMapping(ctx context.Context, m *influxdb
 		return err
 	}
 	return s.s.DeleteLabelMapping(ctx, m)
+}
+
+// requireResourceInOrg treats a resource outside orgID as one that does not exist.
+func (s *AuthedLabelService) requireResourceInOrg(ctx context.Context, m *influxdb.LabelMapping, orgID platform.ID) error {
+	resourceOrgID, err := s.orgIDResolver.FindResourceOrganizationID(ctx, m.ResourceType, m.ResourceID)
+	if err != nil && errors.ErrorCode(err) != errors.ENotFound {
+		return err
+	}
+	if err != nil || resourceOrgID != orgID {
+		return &errors.Error{Code: errors.ENotFound, Msg: "resource not found"}
+	}
+	return nil
 }
