@@ -12,10 +12,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/influxdata/influxdb/models"
+	"github.com/influxdata/influxdb/monitor/diagnostics"
 	"github.com/influxdata/influxdb/pkg/tlsconfig"
 	"go.uber.org/zap"
 )
@@ -63,13 +65,7 @@ type Service struct {
 
 	certMonitor *tlsconfig.TLSCertMonitor
 
-	// conf is the configuration the service was created with. It is the single
-	// source of the TLS manager options, shared with PrepareReloadConfig so the
-	// open and reload paths cannot drift apart.
-	conf Config
-
-	addr         string
-	httpsEnabled bool
+	addr string
 
 	unixSocket      bool
 	unixSocketPerm  uint32
@@ -87,6 +83,15 @@ type Service struct {
 	httpServer http.Server
 
 	Logger *zap.Logger
+
+	// conf is the configuration the service is running with. Open builds the
+	// TLS manager from it. A successful reload stores a copy with its TLS
+	// settings replaced (see Config.withTLSSettingsFrom). Other settings don't
+	// reload and keep the values the service was created with.
+	//
+	// conf is not protected by mu, so reading it never waits on Open or Close.
+	// Never modify the Config it points to; store a new one instead.
+	conf atomic.Pointer[Config]
 
 	// mu protects the fields that follow.
 	mu sync.RWMutex
@@ -114,9 +119,7 @@ func NewService(c Config, certMonitor *tlsconfig.TLSCertMonitor) *Service {
 
 	s := &Service{
 		certMonitor:    certMonitor,
-		conf:           c,
 		addr:           c.BindAddress,
-		httpsEnabled:   c.HTTPSEnabled,
 		limit:          c.MaxConnectionLimit,
 		err:            make(chan error, 2), // There could be two serve calls that fail.
 		unixSocket:     c.UnixSocketEnabled,
@@ -128,6 +131,7 @@ func NewService(c Config, certMonitor *tlsconfig.TLSCertMonitor) *Service {
 		},
 		Logger: zap.NewNop(),
 	}
+	s.conf.Store(&c)
 	s.closeFunc = sync.OnceValue(s.doClose)
 	if c.UnixSocketGroup != nil {
 		s.unixSocketGroup = int(*c.UnixSocketGroup)
@@ -150,10 +154,11 @@ func (s *Service) Open() error {
 	s.Handler.Open()
 
 	// Open listener.
+	conf := s.conf.Load()
 	tm, err := tlsconfig.NewServerTLSConfigManager(
 		s.certMonitor,
 		append(
-			s.conf.TLSManagerOpts(),
+			conf.TLSManagerOpts(),
 			tlsconfig.WithLogger(s.Logger))...)
 	if err != nil {
 		return fmt.Errorf("httpd: error creating TLS manager: %w", err)
@@ -167,7 +172,7 @@ func (s *Service) Open() error {
 	}
 	s.Logger.Info("Listening on HTTP",
 		zap.Stringer("addr", s.ln.Addr()),
-		zap.Bool("https", s.httpsEnabled))
+		zap.Bool("https", conf.HTTPSEnabled))
 
 	// Open unix socket listener.
 	if s.unixSocket {
@@ -284,37 +289,46 @@ func (s *Service) WithLogger(log *zap.Logger) {
 }
 
 // PrepareReloadConfig checks if c can be applied. If it can be, a function
-// that will apply the reloaded configuration is returned. No function is
-// returned if no action is required.
+// that will apply the reloaded configuration is returned. Otherwise, an error
+// is returned and no changes are made.
 func (s *Service) PrepareReloadConfig(c Config) (func() error, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Let the user know that changing the https-enabled setting doesn't work.
-	if s.httpsEnabled != c.HTTPSEnabled {
-		return nil, fmt.Errorf("httpd: cannot change https-enabled on a running server")
+	// Sanity check to make sure we have a tlsManager. It's possible this could happen if a
+	// reload signal is sent to the process after NewService but before Open. By returning an
+	// error here the reload will fail and no changes will be made.
+	if s.tlsManager == nil {
+		return nil, errors.New("httpd: no TLS manager available")
 	}
 
-	if s.httpsEnabled {
-		// Sanity check to make sure we have a tlsManager. It's possible this could happen if a
-		// reload signal is sent to the process after NewService but before Open. By returning an
-		// error here the reload will fail and no changes will be made.
-		if s.tlsManager == nil {
-			return nil, errors.New("httpd: no TLS manager available")
-		}
-
-		// Reconfigure from the whole of c, not just the certificate: the
-		// listener resolves its configuration per connection, so every TLS
-		// setting reloads. https-enabled is rejected above, so the useTLS in
-		// these options always matches what the listener was bound with.
-		if apply, err := s.tlsManager.PrepareReconfigure(c.TLSManagerOpts()...); err == nil {
-			return apply, nil
-		} else {
-			return nil, fmt.Errorf("httpd: error reloading TLS configuration (certificate %q, key %q): %w", c.HTTPSCertificate, c.HTTPSPrivateKey, err)
-		}
+	// Reconfigure from the whole of c, not just the certificate: the
+	// listener resolves its configuration per connection, so every TLS
+	// setting reloads.
+	apply, err := s.tlsManager.PrepareReconfigure(c.TLSManagerOpts()...)
+	if err != nil {
+		return nil, fmt.Errorf("httpd: error reloading TLS configuration (certificate %q, key %q): %w", c.HTTPSCertificate, c.HTTPSPrivateKey, err)
 	}
 
-	return nil, nil
+	return func() error {
+		if err := apply(); err != nil {
+			return err
+		}
+
+		// Record the TLS settings now in effect. Reloads are applied one at a
+		// time, and only the TLS settings ever change, so a plain store does
+		// not lose a concurrent update.
+		updated := s.conf.Load().withTLSSettingsFrom(c)
+		s.conf.Store(&updated)
+		return nil
+	}, nil
+}
+
+// Diagnostics returns the diagnostics of the configuration the service is
+// running with, including TLS settings changed by a reload. It takes no lock,
+// so it never waits on Open or Close.
+func (s *Service) Diagnostics() (*diagnostics.Diagnostics, error) {
+	return s.conf.Load().Diagnostics()
 }
 
 // Err returns a channel for fatal errors that occur on the listener.

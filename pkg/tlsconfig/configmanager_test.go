@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,10 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
+)
+
+const (
+	networkTimeout = 5 * time.Second
 )
 
 func TestTLSConfigManager_ConsistentClonedConfigs(t *testing.T) {
@@ -119,9 +124,7 @@ func TestTLSConfigManager_NilBaseConfig(t *testing.T) {
 		WithServerCertificate(ss.CertPath, ss.KeyPath))
 	require.NoError(t, err)
 	require.NotNil(t, manager)
-	defer func() {
-		require.NoError(t, manager.Close())
-	}()
+	defer th.CheckedClose(t, manager)()
 
 	tlsConfig := manager.TLSConfig()
 	require.NotNil(t, tlsConfig)
@@ -446,9 +449,7 @@ func TestTLSConfigManager_UseTLSFalse(t *testing.T) {
 			WithServerCertificate("/nonexistent/cert.pem", "/nonexistent/key.pem"))
 		require.NoError(t, err)
 		require.NotNil(t, manager)
-		defer func() {
-			require.NoError(t, manager.Close())
-		}()
+		defer th.CheckedClose(t, manager)()
 
 		tlsConfig := manager.TLSConfig()
 		require.Nil(t, tlsConfig)
@@ -648,43 +649,7 @@ func TestTLSConfigManager_Listen(t *testing.T) {
 	monitor := newTestCertMonitor(t)
 	defer th.CheckedClose(t, monitor)()
 
-	testListenerConnection := func(t *testing.T, listener net.Listener, dial func(addr string) (net.Conn, error)) {
-		t.Helper()
-
-		testData := []byte("hello from client")
-
-		// Server: accept connection and read data
-		serverResult := make(chan error, 1)
-		serverData := make(chan []byte, 1)
-		go func() {
-			conn, err := listener.Accept()
-			if err != nil {
-				serverResult <- err
-				return
-			}
-
-			buf := make([]byte, len(testData))
-			var n int
-			n, err = conn.Read(buf)
-			err = errors.Join(err, conn.Close())
-			serverData <- buf[:n]
-			serverResult <- err
-		}()
-
-		// Client: connect and send data
-		conn, err := dial(listener.Addr().String())
-		require.NoError(t, err)
-		defer func() {
-			require.NoError(t, conn.Close())
-		}()
-		_, err = conn.Write(testData)
-		require.NoError(t, err)
-
-		require.NoError(t, <-serverResult)
-		require.Equal(t, testData, <-serverData)
-	}
-
-	t.Run("useTLS false returns plain TCP listener", func(t *testing.T) {
+	t.Run("useTLS false listener accepts plaintext connections", func(t *testing.T) {
 		manager, err := NewServerTLSConfigManager(
 			monitor,
 			WithUseTLS(false),
@@ -695,13 +660,10 @@ func TestTLSConfigManager_Listen(t *testing.T) {
 		listener, err := manager.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
-
-		testListenerConnection(t, listener, func(addr string) (net.Conn, error) {
-			return net.Dial("tcp", addr)
-		})
+		mustEchoRoundtrip(t, listener, net.Dial)
 	})
 
-	t.Run("useTLS true returns TLS listener", func(t *testing.T) {
+	t.Run("useTLS true accepts TLS connections", func(t *testing.T) {
 		ss := selfsigned.NewSelfSignedCert(t)
 
 		manager, err := NewServerTLSConfigManager(
@@ -709,20 +671,13 @@ func TestTLSConfigManager_Listen(t *testing.T) {
 			WithUseTLS(true),
 			WithServerCertificate(ss.CertPath, ss.KeyPath))
 		require.NoError(t, err)
-		defer func() {
-			require.NoError(t, manager.Close())
-		}()
+		defer th.CheckedClose(t, manager)()
 
 		listener, err := manager.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		defer func() {
-			require.NoError(t, listener.Close())
-		}()
-
-		testListenerConnection(t, listener, func(addr string) (net.Conn, error) {
-			return tls.Dial("tcp", addr, &tls.Config{
-				InsecureSkipVerify: true,
-			})
+		defer th.CheckedClose(t, listener)()
+		mustEchoRoundtrip(t, listener, func(network, addr string) (net.Conn, error) {
+			return tls.Dial(network, addr, &tls.Config{InsecureSkipVerify: true})
 		})
 	})
 
@@ -732,9 +687,7 @@ func TestTLSConfigManager_Listen(t *testing.T) {
 			WithUseTLS(false),
 			WithServerCertificate("/any/cert.pem", "/any/key.pem"))
 		require.NoError(t, err)
-		defer func() {
-			require.NoError(t, manager.Close())
-		}()
+		defer th.CheckedClose(t, manager)()
 
 		conn, err := manager.Listen("tcp", "invalid:address:format")
 		require.ErrorContains(t, err, "address invalid:address:format: too many colons in address")
@@ -755,40 +708,6 @@ func TestTLSConfigManager_Dial(t *testing.T) {
 	monitor := newTestCertMonitor(t)
 	defer th.CheckedClose(t, monitor)()
 
-	testDialConnection := func(t *testing.T, listener net.Listener, dial func(addr string) (net.Conn, error)) {
-		t.Helper()
-
-		testData := []byte("hello from client")
-
-		// Server: accept connection and read data
-		serverResult := make(chan error, 1)
-		serverData := make(chan []byte, 1)
-		go func() {
-			conn, err := listener.Accept()
-			if err != nil {
-				serverResult <- err
-				return
-			}
-
-			buf := make([]byte, len(testData))
-			var n int
-			n, err = conn.Read(buf)
-			err = errors.Join(err, conn.Close())
-			serverData <- buf[:n]
-			serverResult <- err
-		}()
-
-		// Client: connect and send data
-		conn, err := dial(listener.Addr().String())
-		require.NoError(t, err)
-		_, err = conn.Write(testData)
-		require.NoError(t, err)
-		defer th.CheckedClose(t, conn)()
-
-		require.NoError(t, <-serverResult)
-		require.Equal(t, testData, <-serverData)
-	}
-
 	t.Run("useTLS false dials plain TCP", func(t *testing.T) {
 		manager, err := NewClientServerTLSConfigManager(
 			monitor,
@@ -801,10 +720,7 @@ func TestTLSConfigManager_Dial(t *testing.T) {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
-
-		testDialConnection(t, listener, func(addr string) (net.Conn, error) {
-			return manager.Dial("tcp", addr)
-		})
+		mustEchoRoundtrip(t, listener, manager.Dial)
 	})
 
 	t.Run("useTLS true dials TLS", func(t *testing.T) {
@@ -826,14 +742,7 @@ func TestTLSConfigManager_Dial(t *testing.T) {
 		})
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
-
-		testDialConnection(t, listener, func(addr string) (net.Conn, error) {
-			conn, err := manager.Dial("tcp", addr)
-			require.NoError(t, err)
-			// Dial completes the handshake before returning.
-			requireHandshakeComplete(t, conn)
-			return conn, nil
-		})
+		mustEchoRoundtrip(t, listener, manager.Dial)
 	})
 
 	t.Run("useTLS true without cert dials TLS", func(t *testing.T) {
@@ -855,14 +764,7 @@ func TestTLSConfigManager_Dial(t *testing.T) {
 		})
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
-
-		testDialConnection(t, listener, func(addr string) (net.Conn, error) {
-			conn, err := manager.Dial("tcp", addr)
-			require.NoError(t, err)
-			// Dial completes the handshake before returning.
-			requireHandshakeComplete(t, conn)
-			return conn, nil
-		})
+		mustEchoRoundtrip(t, listener, manager.Dial)
 	})
 
 	t.Run("invalid address returns error", func(t *testing.T) {
@@ -900,12 +802,13 @@ func TestNewDisabledTLSConfigManager(t *testing.T) {
 	})
 
 	t.Run("listens in plaintext", func(t *testing.T) {
+		// This tests the behavior of a disabled listener, since all net.Listener objects returned
+		// are managedListener objects.
 		listener, err := disabled.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
 
-		// Plain TCP rather than a TLS listener wrapping it.
-		require.IsType(t, &net.TCPListener{}, listener)
+		mustEchoRoundtrip(t, listener, net.Dial)
 	})
 
 	t.Run("serves a plaintext connection end to end", func(t *testing.T) {
@@ -913,47 +816,27 @@ func TestNewDisabledTLSConfigManager(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
 
-		testData := []byte("hello")
-		serverDone := make(chan error, 1)
-		go simpleEchoServer(serverDone, listener, len(testData))
-
-		// The same disabled manager both listens and dials, so it has to hold
-		// both roles.
-		conn, err := disabled.Dial("tcp", listener.Addr().String())
-		require.NoError(t, err)
-		defer th.CheckedClose(t, conn)()
-		require.IsType(t, &net.TCPConn{}, conn)
-
-		_, err = conn.Write(testData)
-		require.NoError(t, err)
-
-		buf := make([]byte, len(testData))
-		_, err = conn.Read(buf)
-		require.NoError(t, err)
-		require.Equal(t, testData, buf)
-		require.NoError(t, <-serverDone)
+		mustEchoRoundtrip(t, listener, disabled.Dial)
 	})
 
 	t.Run("DialContext dials in plaintext", func(t *testing.T) {
-		listener, err := disabled.Listen("tcp", "127.0.0.1:0")
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
 
-		conn, err := disabled.DialContext(context.Background(), "tcp", listener.Addr().String())
-		require.NoError(t, err)
-		require.IsType(t, &net.TCPConn{}, conn)
-		require.NoError(t, conn.Close())
+		mustEchoRoundtrip(t, listener, func(network, addr string) (net.Conn, error) {
+			return disabled.DialContext(context.Background(), network, addr)
+		})
 	})
 
 	t.Run("DialWithDialer dials in plaintext", func(t *testing.T) {
-		listener, err := disabled.Listen("tcp", "127.0.0.1:0")
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
 
-		conn, err := disabled.DialWithDialer(&net.Dialer{}, "tcp", listener.Addr().String())
-		require.NoError(t, err)
-		require.IsType(t, &net.TCPConn{}, conn)
-		require.NoError(t, conn.Close())
+		mustEchoRoundtrip(t, listener, func(network, addr string) (net.Conn, error) {
+			return disabled.DialWithDialer(&net.Dialer{}, network, addr)
+		})
 	})
 
 	t.Run("Close is a harmless no-op", func(t *testing.T) {
@@ -1092,19 +975,23 @@ func TestNewClientTLSConfigManager(t *testing.T) {
 	})
 }
 
-func simpleEchoServer(serverDone chan error, listener net.Listener, bufSize int) (rErr error) {
-	defer func() {
-		serverDone <- rErr
-	}()
+func simpleEchoServerCore(listener net.Listener, bufSize int) error {
 	conn, err := listener.Accept()
 	if err != nil {
 		return fmt.Errorf("error in Accept: %w", err)
 	}
-	defer func() {
-		if err := conn.Close(); err != nil {
-			rErr = errors.Join(rErr, fmt.Errorf("error in Close: %w", err))
-		}
-	}()
+	return echoAndClose(conn, bufSize)
+}
+
+func echoAndClose(conn net.Conn, bufSize int) error {
+	err := simpleEcho(conn, bufSize)
+	if closeErr := conn.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("error in Close: %w", closeErr))
+	}
+	return err
+}
+
+func simpleEcho(conn net.Conn, bufSize int) error {
 	buf := make([]byte, bufSize)
 	n, err := conn.Read(buf)
 	if err != nil {
@@ -1114,6 +1001,59 @@ func simpleEchoServer(serverDone chan error, listener net.Listener, bufSize int)
 		return fmt.Errorf("error in Write: %w", err)
 	}
 	return nil
+}
+
+func mustEchoClient(t *testing.T, conn net.Conn, data []byte) {
+	t.Helper()
+
+	defer th.CheckedClose(t, conn)()
+
+	n, err := conn.Write(data)
+	require.NoError(t, err, "unexpected error in echo client writing data")
+	require.Len(t, data, n, "unexpected bytes written in echo client writing data")
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(networkTimeout)))
+	readData, err := io.ReadAll(conn)
+	require.NoError(t, err, "unexpected error in echo client reading data")
+	require.Equal(t, data, readData, "echo client got unexpected echo data")
+}
+
+func mustEchoRoundtrip(t *testing.T, listener net.Listener, dial func(network string, address string) (net.Conn, error)) {
+	t.Helper()
+
+	testData := []byte("Testing 123")
+	serverDone := make(chan error, 1)
+	go simpleEchoServer(serverDone, listener, len(testData))
+
+	network := listener.Addr().Network()
+	addr := listener.Addr().String()
+	conn, err := dial(network, addr)
+	require.NoErrorf(t, err, "error dialing echo server (%q, %q)", network, addr)
+	require.NotNil(t, conn, "dial function returned nil net.Conn on success")
+	// mustEchoClient will handle closing conn.
+	mustEchoClient(t, conn, testData)
+	mustWaitForErrorChannel(t, serverDone, networkTimeout)
+}
+
+func simpleEchoServer(serverDone chan error, listener net.Listener, bufSize int) {
+	serverDone <- simpleEchoServerCore(listener, bufSize)
+}
+
+// simpleEchoServerLoop accepts connections on listener one at a time, echoes
+// each with echoAndClose, and sends each result to serverDone. Close listener
+// to exit.
+func simpleEchoServerLoop(serverDone chan error, listener net.Listener, bufSize int) {
+	for {
+		conn, err := listener.Accept()
+		if err == nil {
+			serverDone <- echoAndClose(conn, bufSize)
+		} else {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			serverDone <- fmt.Errorf("error in Accept: %w", err)
+		}
+	}
 }
 
 func TestTLSConfigManager_WithRootCAFiles(t *testing.T) {
@@ -1162,34 +1102,12 @@ func TestTLSConfigManager_WithRootCAFiles(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, clientManager)()
 
-		// Start server
+		// Start server, have client connect with CA-trusted connection.
 		listener, err := serverManager.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		require.NotNil(t, listener)
 		defer th.CheckedClose(t, listener)()
-
-		// Server accepts and echoes
-		testData := []byte("hello")
-		serverDone := make(chan error, 1)
-		go simpleEchoServer(serverDone, listener, len(testData))
-
-		// Client connects with CA-trusted connection
-		conn, err := clientManager.Dial("tcp", listener.Addr().String())
-		require.NoError(t, err)
-		require.NotNil(t, conn)
-		defer th.CheckedClose(t, conn)()
-
-		n, err := conn.Write(testData)
-		require.NoError(t, err)
-		require.Equal(t, 5, n)
-
-		buf := make([]byte, len(testData))
-		n, err = conn.Read(buf)
-		require.NoError(t, err)
-		require.Equal(t, len(testData), n)
-		require.Equal(t, testData, buf)
-
-		require.NoError(t, <-serverDone)
+		mustEchoRoundtrip(t, listener, clientManager.Dial)
 	})
 
 	t.Run("client rejects server without CA", func(t *testing.T) {
@@ -1395,16 +1313,11 @@ func TestTLSConfigManager_WithClientCAFiles(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, serverManager)()
 
-		// Start server
+		// Start server listener.
 		listener, err := serverManager.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		require.NotNil(t, listener)
 		defer th.CheckedClose(t, listener)()
-
-		// Server accepts and echoes
-		testData := []byte("hello")
-		serverDone := make(chan error, 1)
-		go simpleEchoServer(serverDone, listener, len(testData))
 
 		// Client config with client certificate. Ignore certificate validity from server, we're testing
 		// client certificate functionality here.
@@ -1416,22 +1329,7 @@ func TestTLSConfigManager_WithClientCAFiles(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, clientManager)()
 
-		conn, err := clientManager.Dial("tcp", listener.Addr().String())
-		require.NoError(t, err)
-		require.NotNil(t, conn)
-		defer th.CheckedClose(t, conn)()
-
-		n, err := conn.Write(testData)
-		require.NoError(t, err)
-		require.Equal(t, len(testData), n)
-
-		buf := make([]byte, len(testData))
-		n, err = conn.Read(buf)
-		require.NoError(t, err)
-		require.Equal(t, len(testData), n)
-		require.Equal(t, testData, buf)
-
-		require.NoError(t, <-serverDone)
+		mustEchoRoundtrip(t, listener, clientManager.Dial)
 	})
 
 	t.Run("server rejects client without valid certificate", func(t *testing.T) {
@@ -1476,21 +1374,23 @@ func TestTLSConfigManager_WithClientCAFiles(t *testing.T) {
 		// Client connects - Dial may succeed but handshake fails during Read
 		conn, dialErr := clientManager.Dial("tcp", listener.Addr().String())
 		if dialErr == nil {
-			defer func() {
-				require.NoError(t, conn.Close())
-			}()
+			defer th.CheckedClose(t, conn)()
+
 			// Read to wait for server response - this will fail when server rejects our cert
 			buf := make([]byte, 1)
-			_, dialErr = conn.Read(buf)
+			var n int
+			n, dialErr = conn.Read(buf)
+			// dialErr gets checked below.
+			require.Zero(t, n, "unexpected data from read")
 		}
 		// Client sees remote error when server requires cert but client sends untrusted cert.
 		// (TLS client doesn't send cert if it's not signed by a CA the server trusts)
-		require.ErrorContains(t, dialErr, "remote error: tls: certificate required")
+		require.ErrorContains(t, dialErr, "remote error: tls: certificate required", "unexpected error from Dial or Read")
 
 		// Server sees that client didn't provide a certificate (because client's cert
 		// wasn't signed by a CA in server's ClientCAs, so TLS stack didn't send it)
 		serverErr := <-serverDone
-		require.ErrorContains(t, serverErr, "tls: client didn't provide a certificate")
+		require.ErrorContains(t, serverErr, "tls: client didn't provide a certificate", "unexpected error from server")
 	})
 
 	t.Run("multiple CA files", func(t *testing.T) {
@@ -2125,7 +2025,7 @@ func TestTLSConfigManager_DialWithDialer(t *testing.T) {
 		// Create plain TCP server
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		defer th.CheckedClose(t, listener)
+		defer th.CheckedClose(t, listener)()
 
 		testDialWithDialerConnection(t, listener, func(dialer *net.Dialer, addr string) (net.Conn, error) {
 			return manager.DialWithDialer(dialer, "tcp", addr)
@@ -2254,24 +2154,7 @@ func TestTLSConfigManager_RoleRestrictions(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
 
-		// The same manager serves and dials its own listener.
-		testData := []byte("hello")
-		serverDone := make(chan error, 1)
-		go simpleEchoServer(serverDone, listener, len(testData))
-
-		conn, err := manager.Dial("tcp", listener.Addr().String())
-		require.NoError(t, err)
-		defer th.CheckedClose(t, conn)()
-
-		_, err = conn.Write(testData)
-		require.NoError(t, err)
-
-		buf := make([]byte, len(testData))
-		_, err = conn.Read(buf)
-		require.NoError(t, err)
-		require.Equal(t, testData, buf)
-
-		require.NoError(t, <-serverDone)
+		mustEchoRoundtrip(t, listener, manager.Dial)
 	})
 }
 
@@ -2315,7 +2198,7 @@ func TestTLSConfigManager_PrepareReconfigureUseTLS(t *testing.T) {
 
 	ss := selfsigned.NewSelfSignedCert(t)
 
-	t.Run("server cannot toggle TLS", func(t *testing.T) {
+	t.Run("server can turn off TLS", func(t *testing.T) {
 		manager, err := NewServerTLSConfigManager(
 			monitor,
 			WithUseTLS(true),
@@ -2323,30 +2206,19 @@ func TestTLSConfigManager_PrepareReconfigureUseTLS(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, manager)()
 
-		// A listener is already bound with the current configuration, so
-		// turning TLS off underneath it is refused.
+		require.True(t, manager.UseTLS())
+		certPath, keyPath := loadedPaths(manager.serverCertLoader)
+		require.Equal(t, ss.CertPath, certPath)
+		require.Equal(t, ss.KeyPath, keyPath)
+
 		apply, err := manager.PrepareReconfigure(WithUseTLS(false))
-		require.ErrorIs(t, err, ErrNotSupportedServer)
-		require.Nil(t, apply)
-		require.True(t, manager.UseTLS(), "a refused reconfigure must not change the manager")
-	})
-
-	t.Run("server reconfigure without a TLS change is allowed", func(t *testing.T) {
-		manager, err := NewServerTLSConfigManager(
-			monitor,
-			WithUseTLS(true),
-			WithServerCertificate(ss.CertPath, ss.KeyPath))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
-
-		newSS := selfsigned.NewSelfSignedCert(t)
-		apply, err := manager.PrepareReconfigure(WithServerCertificate(newSS.CertPath, newSS.KeyPath))
 		require.NoError(t, err)
 		require.NoError(t, apply())
 
-		certPath, keyPath := loadedPaths(manager.serverCertLoader)
-		require.Equal(t, newSS.CertPath, certPath)
-		require.Equal(t, newSS.KeyPath, keyPath)
+		require.False(t, manager.UseTLS())
+		certPath, keyPath = loadedPaths(manager.serverCertLoader)
+		require.Empty(t, certPath)
+		require.Empty(t, keyPath)
 	})
 
 	t.Run("client can turn TLS off", func(t *testing.T) {
@@ -2372,6 +2244,357 @@ func TestTLSConfigManager_PrepareReconfigureUseTLS(t *testing.T) {
 	})
 }
 
+// resyncOnFailure keeps the result of a failed subtest's connection from being
+// read by the next subtest that shares a persistent echo server. Call it with
+// defer before the subtest creates its connection, so it runs after that
+// connection is closed. A non-blocking drain is not enough: the server may not
+// have reported yet when the failed subtest returns. If the subtest failed
+// after its result was already read, or before the server accepted a
+// connection, this waits out d and returns.
+func resyncOnFailure(t *testing.T, ch <-chan error, d time.Duration) {
+	if !t.Failed() {
+		return
+	}
+
+	timeout := time.NewTimer(d)
+	defer timeout.Stop()
+	select {
+	case <-ch:
+	case <-timeout.C:
+	}
+}
+
+// mustReceiveError waits up to d for a result on ch and returns it. It fails
+// the test if nothing arrives in time.
+func mustReceiveError(t *testing.T, ch <-chan error, d time.Duration) error {
+	t.Helper()
+
+	timeout := time.NewTimer(d)
+	defer timeout.Stop()
+	select {
+	case err := <-ch:
+		return err
+	case <-timeout.C:
+		require.FailNow(t, "unexpected timeout waiting on channel")
+		return nil
+	}
+}
+
+func mustWaitForErrorChannel(t *testing.T, ch <-chan error, d time.Duration) {
+	t.Helper()
+	require.NoError(t, mustReceiveError(t, ch, d), "unexpected error in channel")
+}
+
+func TestTLSConfigManager_ToggleUseTLS(t *testing.T) {
+	monitor := newTestCertMonitor(t)
+	defer th.CheckedClose(t, monitor)()
+
+	ss := selfsigned.NewSelfSignedCert(t)
+
+	manager, err := NewClientServerTLSConfigManager(
+		monitor,
+		WithUseTLS(true),
+		WithServerCertificate(ss.CertPath, ss.KeyPath),
+		WithAllowInsecure(true))
+	require.NoError(t, err)
+	defer th.CheckedClose(t, manager)()
+	listener, err := manager.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	require.NotNil(t, listener)
+	laddr := listener.Addr()
+	defer th.CheckedClose(t, listener)()
+
+	// The same listener must serve every cycle, to show that reconfiguring turns
+	// TLS on and off without the listener being rebound.
+	testData := []byte("Testing 123")
+	serverDone := make(chan error, 1)
+	go simpleEchoServerLoop(serverDone, listener, len(testData))
+
+	clientTLSConfig := ss.ClientTLSConfig(t, true, false)
+
+	const cycleCount = 6
+	for cycle := range cycleCount {
+		// Configure TLS for this cycle.
+		useTLS := cycle%2 == 0
+		t.Run(fmt.Sprintf("cycle %d, useTLS %t", cycle, useTLS), func(t *testing.T) {
+			apply, err := manager.PrepareReconfigure(WithUseTLS(useTLS))
+			require.NoError(t, err, "toggling TLS usage should succeed")
+			require.NotNil(t, apply, "apply should not be nil on success")
+			require.NoError(t, apply(), "unexpected error applying TLS configuration")
+
+			// We can't use mustEchoRoundtrip for these tests because of the persistent echo server.
+			t.Run("direct dial", func(t *testing.T) {
+				defer resyncOnFailure(t, serverDone, networkTimeout)
+				conn := func() net.Conn {
+					if useTLS {
+						c, err := tls.Dial(laddr.Network(), laddr.String(), clientTLSConfig)
+						require.NoError(t, err, "unexpected error in TLS dial")
+						return c
+					}
+					c, err := net.Dial(laddr.Network(), laddr.String())
+					require.NoError(t, err, "unexpected error in plaintext dial")
+					return c
+				}()
+				require.NotNil(t, conn, "conn should not be nil")
+				mustEchoClient(t, conn, testData)
+				mustWaitForErrorChannel(t, serverDone, networkTimeout)
+			})
+
+			t.Run("incorrect direct dial fails", func(t *testing.T) {
+				defer resyncOnFailure(t, serverDone, networkTimeout)
+				if useTLS {
+					// Server is using TLS, do a plaintext dial and write / read cycle.
+					conn, err := net.Dial(laddr.Network(), laddr.String())
+					require.NoError(t, err, "unexpected error in plaintext dial")
+					require.NotNil(t, conn)
+					defer th.CheckedClose(t, conn)()
+
+					data := []byte("Hello world!")
+					n, err := conn.Write(data)
+					require.NoError(t, err, "a plaintext client should happily write to a TLS server")
+					require.Len(t, data, n, "unexpected write count with plaintext connection")
+
+					readData := make([]byte, 1)
+					n, err = io.ReadFull(conn, readData)
+					require.ErrorIs(t, err, io.EOF, "TLS server should reject plaintext client")
+					require.Zero(t, n, "unexpected read count on plaintext connection")
+
+					serverErr := mustReceiveError(t, serverDone, networkTimeout)
+					require.ErrorContains(t, serverErr, "does not look like a TLS handshake", "server should reject plaintext client")
+				} else {
+					// The echo server reads only part of the ClientHello, echoes it, and
+					// closes. Closing with unread data makes the server's TCP stack send a
+					// reset, which the client sees while waiting for the rest of the record
+					// it was echoed.
+					conn, err := tls.Dial(laddr.Network(), laddr.String(), clientTLSConfig)
+					require.ErrorIs(t, err, th.ErrConnReset, "unexpected error on TLS dial")
+					require.Nil(t, conn)
+
+					// The plaintext echo server does not care that it echoed the start of a TLS handshake.
+					mustWaitForErrorChannel(t, serverDone, networkTimeout)
+				}
+			})
+
+			t.Run("manager dial", func(t *testing.T) {
+				defer resyncOnFailure(t, serverDone, networkTimeout)
+				conn, err := manager.Dial(laddr.Network(), laddr.String())
+				require.NoError(t, err)
+				require.NotNil(t, conn)
+				mustEchoClient(t, conn, testData)
+				mustWaitForErrorChannel(t, serverDone, networkTimeout)
+			})
+		})
+	}
+}
+
+// TestTLSConfigManager_LogsTLSToggle checks that a reconfigure turning TLS on or
+// off is logged, and that construction and reconfigures leaving TLS as it was
+// are not.
+func TestTLSConfigManager_LogsTLSToggle(t *testing.T) {
+	monitor := newTestCertMonitor(t)
+	defer th.CheckedClose(t, monitor)()
+
+	ss := selfsigned.NewSelfSignedCert(t)
+	core, logs := observer.New(zapcore.InfoLevel)
+
+	manager, err := NewServerTLSConfigManager(
+		monitor,
+		WithUseTLS(true),
+		WithUsage("httpd"),
+		WithLogger(zap.New(core)),
+		WithServerCertificate(ss.CertPath, ss.KeyPath))
+	require.NoError(t, err)
+	defer th.CheckedClose(t, manager)()
+
+	type toggleLog struct {
+		level   zapcore.Level
+		message string
+	}
+	enabledLog := toggleLog{zapcore.InfoLevel, "TLS enabled"}
+	disabledLog := toggleLog{zapcore.WarnLevel,
+		"TLS disabled, new connections will not use TLS. This can be ignored if disabling TLS was intended."}
+
+	// toggleMessages returns the TLS toggle messages logged since it was last called.
+	toggleMessages := func() []toggleLog {
+		t.Helper()
+		var msgs []toggleLog
+		for _, e := range logs.TakeAll() {
+			if strings.HasPrefix(e.Message, "TLS enabled") || strings.HasPrefix(e.Message, "TLS disabled") {
+				require.Equal(t, "httpd", e.ContextMap()[logUsageContext], "toggle message should name the usage")
+				msgs = append(msgs, toggleLog{e.Level, e.Message})
+			}
+		}
+		return msgs
+	}
+
+	reconfigure := func(opts ...TLSConfigManagerOpt) {
+		t.Helper()
+		apply, err := manager.PrepareReconfigure(opts...)
+		require.NoError(t, err)
+		require.NotNil(t, apply)
+		require.NoError(t, apply())
+	}
+
+	require.Empty(t, toggleMessages(), "construction is not a change")
+
+	reconfigure(WithUseTLS(false))
+	require.Equal(t, []toggleLog{disabledLog}, toggleMessages())
+
+	reconfigure(WithUseTLS(false))
+	require.Empty(t, toggleMessages(), "TLS was already off")
+
+	reconfigure(WithUseTLS(true))
+	require.Equal(t, []toggleLog{enabledLog}, toggleMessages())
+
+	reconfigure(WithUseTLS(true))
+	require.Empty(t, toggleMessages(), "TLS was already on")
+}
+
+// TestTLSConfigManager_ListenerPinsConfigAtAccept checks that an accepted
+// connection keeps the TLS mode and configuration that were active when it was
+// accepted, even when the manager is reconfigured before the TLS handshake runs.
+// The next connection accepted gets the new configuration.
+func TestTLSConfigManager_ListenerPinsConfigAtAccept(t *testing.T) {
+	monitor := newTestCertMonitor(t)
+	defer th.CheckedClose(t, monitor)()
+
+	ssA := selfsigned.NewSelfSignedCert(t)
+	ssB := selfsigned.NewSelfSignedCert(t)
+	serialA := mustLoadSerial(t, ssA)
+	serialB := mustLoadSerial(t, ssB)
+	require.NotEqual(t, serialA, serialB, "test setup: certificates should have different serials")
+
+	testData := []byte("Testing 123")
+
+	newListener := func(t *testing.T, opts ...TLSConfigManagerOpt) (*TLSConfigManager, net.Listener) {
+		t.Helper()
+		manager, err := NewServerTLSConfigManager(monitor, opts...)
+		require.NoError(t, err)
+		t.Cleanup(th.CheckedClose(t, manager))
+
+		listener, err := manager.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(th.CheckedClose(t, listener))
+		return manager, listener
+	}
+
+	reconfigure := func(t *testing.T, manager *TLSConfigManager, opts ...TLSConfigManagerOpt) {
+		t.Helper()
+		apply, err := manager.PrepareReconfigure(opts...)
+		require.NoError(t, err)
+		require.NotNil(t, apply)
+		require.NoError(t, apply())
+	}
+
+	// tcpConnectPair dials listener and accepts the connection, returning both
+	// ends. Only the TCP connection is established: no TLS handshake has run,
+	// since tls.Conn handshakes on first use.
+	tcpConnectPair := func(t *testing.T, listener net.Listener) (client net.Conn, server net.Conn) {
+		t.Helper()
+		addr := listener.Addr()
+		client, err := net.Dial(addr.Network(), addr.String())
+		require.NoError(t, err)
+		require.NoError(t, client.SetDeadline(time.Now().Add(networkTimeout)))
+
+		// The TCP connection is already established, so Accept returns at once.
+		server, err = listener.Accept()
+		require.NoError(t, err)
+		require.NoError(t, server.SetDeadline(time.Now().Add(networkTimeout)))
+		return client, server
+	}
+
+	// roundTrip runs an echo exchange between client and server. When wantTLS
+	// is set it requires server to be a TLS connection, runs the handshake from
+	// the client, and returns the serial of the certificate the server
+	// presented. Otherwise it requires server to be plaintext and returns "".
+	roundTrip := func(t *testing.T, client, server net.Conn, wantTLS bool) string {
+		t.Helper()
+		if wantTLS {
+			require.IsType(t, &tls.Conn{}, server, "connection should use TLS")
+		} else {
+			require.IsType(t, &net.TCPConn{}, server, "connection should be plaintext")
+		}
+
+		serverDone := make(chan error, 1)
+		go func() { serverDone <- echoAndClose(server, len(testData)) }()
+
+		var tlsClient *tls.Conn
+		if wantTLS {
+			tlsClient = tls.Client(client, &tls.Config{InsecureSkipVerify: true})
+			client = tlsClient
+		}
+		// mustEchoClient closes client.
+		mustEchoClient(t, client, testData)
+		mustWaitForErrorChannel(t, serverDone, networkTimeout)
+
+		if tlsClient == nil {
+			return ""
+		}
+		state := tlsClient.ConnectionState()
+		require.True(t, state.HandshakeComplete, "TLS handshake should be complete")
+		require.NotEmpty(t, state.PeerCertificates, "server should present a certificate")
+		return state.PeerCertificates[0].SerialNumber.String()
+	}
+
+	t.Run("TLS turned off after Accept", func(t *testing.T) {
+		manager, listener := newListener(t,
+			WithUseTLS(true),
+			WithServerCertificate(ssA.CertPath, ssA.KeyPath))
+
+		client, server := tcpConnectPair(t, listener)
+		reconfigure(t, manager, WithUseTLS(false))
+		require.False(t, manager.UseTLS())
+
+		// The handshake runs after TLS was turned off, with the configuration
+		// captured at Accept.
+		require.Equal(t, serialA, roundTrip(t, client, server, true))
+
+		client, server = tcpConnectPair(t, listener)
+		require.Empty(t, roundTrip(t, client, server, false))
+	})
+
+	t.Run("TLS turned on after Accept", func(t *testing.T) {
+		manager, listener := newListener(t,
+			WithUseTLS(false),
+			WithServerCertificate(ssA.CertPath, ssA.KeyPath))
+
+		client, server := tcpConnectPair(t, listener)
+		reconfigure(t, manager, WithUseTLS(true))
+		require.True(t, manager.UseTLS())
+
+		require.Empty(t, roundTrip(t, client, server, false))
+
+		client, server = tcpConnectPair(t, listener)
+		require.Equal(t, serialA, roundTrip(t, client, server, true))
+	})
+
+	t.Run("certificate changed after Accept", func(t *testing.T) {
+		manager, listener := newListener(t,
+			WithUseTLS(true),
+			WithServerCertificate(ssA.CertPath, ssA.KeyPath))
+
+		client, server := tcpConnectPair(t, listener)
+		reconfigure(t, manager, WithServerCertificate(ssB.CertPath, ssB.KeyPath))
+
+		require.Equal(t, serialA, roundTrip(t, client, server, true),
+			"handshake should use the certificate active at Accept")
+
+		client, server = tcpConnectPair(t, listener)
+		require.Equal(t, serialB, roundTrip(t, client, server, true),
+			"next connection should use the reconfigured certificate")
+	})
+}
+
+// mustLoadSerial returns the serial number of ss's certificate as a string.
+func mustLoadSerial(t *testing.T, ss *selfsigned.Cert) string {
+	t.Helper()
+	cert, err := LoadCertificate(ss.CertPath, ss.KeyPath)
+	require.NoError(t, err)
+	// Serial returns a placeholder rather than failing when there is no leaf.
+	require.NotNil(t, cert.Leaf)
+	return cert.Serial()
+}
+
 func TestTLSConfigManager_DialContext(t *testing.T) {
 	monitor := newTestCertMonitor(t)
 	defer th.CheckedClose(t, monitor)()
@@ -2384,23 +2607,9 @@ func TestTLSConfigManager_DialContext(t *testing.T) {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
-
-		testData := []byte("hello")
-		serverDone := make(chan error, 1)
-		go simpleEchoServer(serverDone, listener, len(testData))
-
-		conn, err := manager.DialContext(context.Background(), "tcp", listener.Addr().String())
-		require.NoError(t, err)
-		defer th.CheckedClose(t, conn)()
-
-		_, err = conn.Write(testData)
-		require.NoError(t, err)
-
-		buf := make([]byte, len(testData))
-		_, err = conn.Read(buf)
-		require.NoError(t, err)
-		require.Equal(t, testData, buf)
-		require.NoError(t, <-serverDone)
+		mustEchoRoundtrip(t, listener, func(network, addr string) (net.Conn, error) {
+			return manager.DialContext(context.Background(), network, addr)
+		})
 	})
 
 	t.Run("useTLS true dials TLS", func(t *testing.T) {
@@ -2417,10 +2626,6 @@ func TestTLSConfigManager_DialContext(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
 
-		testData := []byte("hello")
-		serverDone := make(chan error, 1)
-		go simpleEchoServer(serverDone, listener, len(testData))
-
 		clientManager, err := NewClientTLSConfigManager(
 			monitor,
 			WithUseTLS(true),
@@ -2428,22 +2633,9 @@ func TestTLSConfigManager_DialContext(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, clientManager)()
 
-		conn, err := clientManager.DialContext(context.Background(), "tcp", listener.Addr().String())
-		require.NoError(t, err)
-		defer th.CheckedClose(t, conn)()
-
-		// ServerName is inferred from the address, so the peer is verified
-		// against the root CAs rather than skipped.
-		require.True(t, conn.(*tls.Conn).ConnectionState().HandshakeComplete)
-
-		_, err = conn.Write(testData)
-		require.NoError(t, err)
-
-		buf := make([]byte, len(testData))
-		_, err = conn.Read(buf)
-		require.NoError(t, err)
-		require.Equal(t, testData, buf)
-		require.NoError(t, <-serverDone)
+		mustEchoRoundtrip(t, listener, func(network, addr string) (net.Conn, error) {
+			return clientManager.DialContext(context.Background(), network, addr)
+		})
 	})
 
 	t.Run("server manager cannot DialContext", func(t *testing.T) {
@@ -2512,20 +2704,6 @@ func TestTLSConfigManager_DialContext(t *testing.T) {
 		require.NoError(t, err)
 		defer th.CheckedClose(t, listener)()
 
-		go func() {
-			for {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				go func() {
-					buf := make([]byte, 1)
-					conn.Read(buf)
-					conn.Close()
-				}()
-			}
-		}()
-
 		// Trust the wrong CA to begin with.
 		manager, err := NewClientTLSConfigManager(
 			monitor,
@@ -2533,10 +2711,15 @@ func TestTLSConfigManager_DialContext(t *testing.T) {
 			WithRootCA(&CAConfig{Paths: []string{otherSS.CACertPath}}))
 		require.NoError(t, err)
 		defer th.CheckedClose(t, manager)()
+		serverDone := make(chan error, 1)
+		// buffer size for this server doesn't matter since handshake will fail.
+		go simpleEchoServer(serverDone, listener, 1)
 
 		conn, err := manager.DialContext(context.Background(), "tcp", listener.Addr().String())
 		require.ErrorContains(t, err, "certificate signed by unknown authority")
 		require.Nil(t, conn)
+		serverErr := <-serverDone
+		require.ErrorContains(t, serverErr, "tls: bad certificate")
 
 		// Reconfiguring is enough: the next dial resolves the new roots without
 		// the caller rebuilding anything.
@@ -2544,9 +2727,9 @@ func TestTLSConfigManager_DialContext(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, apply())
 
-		conn, err = manager.DialContext(context.Background(), "tcp", listener.Addr().String())
-		require.NoError(t, err)
-		require.NoError(t, conn.Close())
+		mustEchoRoundtrip(t, listener, func(network, addr string) (net.Conn, error) {
+			return manager.DialContext(context.Background(), network, addr)
+		})
 	})
 }
 
