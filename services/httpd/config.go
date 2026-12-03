@@ -247,3 +247,20 @@ func (c Config) TLSManagerOpts() []tlsconfig.TLSConfigManagerOpt {
 		tlsconfig.WithClientCA(c.HTTPSClientCA),
 	}
 }
+
+// withTLSSettingsFrom returns c with the settings TLSManagerOpts reads replaced
+// by other's. A reload changes only these settings, so the running service
+// records them and keeps everything else as it was created.
+//
+// It must copy exactly the fields TLSManagerOpts reads.
+func (c Config) withTLSSettingsFrom(other Config) Config {
+	c.HTTPSEnabled = other.HTTPSEnabled
+	c.TLS = other.TLS
+	c.HTTPSCertificate = other.HTTPSCertificate
+	c.HTTPSPrivateKey = other.HTTPSPrivateKey
+	c.HTTPSInsecureCertificate = other.HTTPSInsecureCertificate
+	c.HTTPSIgnoreSanityChecks = other.HTTPSIgnoreSanityChecks
+	c.HTTPSClientAuthType = other.HTTPSClientAuthType
+	c.HTTPSClientCA = other.HTTPSClientCA
+	return c
+}
