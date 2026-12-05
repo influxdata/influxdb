@@ -2073,6 +2073,50 @@ func TestMeasurementFieldSet_InvalidFormat(t *testing.T) {
 	defer checkMeasurementFieldSetClose(t, mf)
 }
 
+// TestMeasurementFieldSet_CloseTwice checks that a field set can be closed
+// again after a Close, as happens when a failed shard close is retried, and
+// that the changes saved before the first Close survive both.
+func TestMeasurementFieldSet_CloseTwice(t *testing.T) {
+	const measurement = "cpu"
+	const fieldName = "value"
+
+	dir, cleanup := MustTempDir()
+	defer cleanup()
+
+	path := filepath.Join(dir, "fields.idx")
+	mf, err := tsdb.NewMeasurementFieldSet(path, nil)
+	require.NoError(t, err, "NewMeasurementFieldSet")
+	fields := mf.CreateFieldsIfNotExists([]byte(measurement))
+	_, _, err = fields.CreateFieldIfNotExists(fieldName, influxql.Float)
+	require.NoError(t, err, "creating field")
+	require.NoError(t, mf.Save(tsdb.FieldChanges{&tsdb.FieldChange{
+		FieldCreate: tsdb.FieldCreate{
+			Measurement: []byte(measurement),
+			Field:       &tsdb.Field{Name: fieldName, Type: influxql.Float},
+		},
+		ChangeType: tsdb.AddMeasurementField,
+	}}), "saving field change")
+	_, err = os.Stat(mf.ChangesPath())
+	require.NoError(t, err, "changes file before Close")
+
+	require.NoError(t, mf.Close(), "first Close")
+	_, err = os.Stat(mf.ChangesPath())
+	require.ErrorIs(t, err, os.ErrNotExist, "changes file after first Close")
+
+	require.NotPanics(t, func() {
+		require.NoError(t, mf.Close(), "second Close")
+	}, "second Close")
+	_, err = os.Stat(path + ".tmp")
+	require.ErrorIs(t, err, os.ErrNotExist, "temporary file after second Close")
+
+	mf2, err := tsdb.NewMeasurementFieldSet(path, nil)
+	require.NoError(t, err, "reloading field set")
+	defer checkMeasurementFieldSetClose(t, mf2)
+	reloaded := mf2.Fields([]byte(measurement))
+	require.NotNil(t, reloaded, "measurement lost after closing twice")
+	require.NotNil(t, reloaded.Field(fieldName), "field lost after closing twice")
+}
+
 func TestMeasurementFieldSet_ConcurrentSave(t *testing.T) {
 	var iterations int
 	dir, cleanup := MustTempDir()

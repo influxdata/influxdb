@@ -1702,6 +1702,12 @@ func NewMeasurementFieldSet(path string, logger *zap.Logger) (*MeasurementFieldS
 	return fs, fs.load()
 }
 
+// Close stops the background writer and, if a field changes file exists,
+// saves the in-memory set to fields.idx and removes the changes file. It may
+// be called again: a retry after a failed shard close does not close the
+// write queue twice, and repeats the save only if the changes file remains.
+// Calls must not overlap, since each save writes the same temporary file; the
+// shard's lock serializes them.
 func (fs *MeasurementFieldSet) Close() error {
 	if fs != nil && fs.changeMgr != nil {
 		fs.changeMgr.Close()
@@ -1825,8 +1831,11 @@ type writeRequest struct {
 }
 
 type measurementFieldSetChangeMgr struct {
-	mu             sync.Mutex
-	wg             sync.WaitGroup
+	mu sync.Mutex
+	wg sync.WaitGroup
+	// closeOnce closes writeRequests exactly once, so Close can be repeated
+	// when a failed shard close is retried.
+	closeOnce      sync.Once
 	writeRequests  chan writeRequest
 	changeFilePath string
 	logger         *zap.Logger
@@ -1848,9 +1857,12 @@ func (fs *MeasurementFieldSet) SetMeasurementFieldSetWriter(queueLength int, log
 	go fs.changeMgr.SaveWriter()
 }
 
+// Close stops the background writer once the write requests already queued
+// are written. It may be called more than once, and concurrently; every call
+// returns only after the writer has stopped. Saving after Close still panics.
 func (fscm *measurementFieldSetChangeMgr) Close() {
 	if fscm != nil {
-		close(fscm.writeRequests)
+		fscm.closeOnce.Do(func() { close(fscm.writeRequests) })
 		fscm.wg.Wait()
 	}
 }

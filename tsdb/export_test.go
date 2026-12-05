@@ -1,6 +1,7 @@
 package tsdb
 
 import (
+	"errors"
 	"sync/atomic"
 
 	"github.com/influxdata/influxql"
@@ -67,23 +68,32 @@ func (s *Store) ClosingForTest() <-chan struct{} {
 	return s.closing
 }
 
-// failCloseOnceEngine fails its first Close without closing the wrapped engine.
+// failCloseOnceEngine fails its first Close. If closeFirst is set, that Close
+// closes the wrapped engine before it fails, as a real engine does when part
+// of its close fails, so the next Close closes the wrapped engine a second
+// time. Otherwise the first Close leaves the wrapped engine open.
 type failCloseOnceEngine struct {
 	Engine
-	err    error
-	failed atomic.Bool
+	err        error
+	closeFirst bool
+	failed     atomic.Bool
 }
 
 func (e *failCloseOnceEngine) Close() error {
 	if e.failed.CompareAndSwap(false, true) {
+		if e.closeFirst {
+			return errors.Join(e.err, e.Engine.Close())
+		}
 		return e.err
 	}
 	return e.Engine.Close()
 }
 
 // FailNextEngineCloseForTest makes the next Close of the shard's engine return
-// err. Later Closes close the engine. It returns false if the shard is not open.
-func (s *Store) FailNextEngineCloseForTest(shardID uint64, err error) bool {
+// err, after closing the engine if closeFirst is set and without closing it
+// otherwise. Later Closes close the engine. It returns false if the shard is
+// not open.
+func (s *Store) FailNextEngineCloseForTest(shardID uint64, err error, closeFirst bool) bool {
 	sh := s.Shard(shardID)
 	if sh == nil {
 		return false
@@ -93,6 +103,6 @@ func (s *Store) FailNextEngineCloseForTest(shardID uint64, err error) bool {
 	if sh._engine == nil {
 		return false
 	}
-	sh._engine = &failCloseOnceEngine{Engine: sh._engine, err: err}
+	sh._engine = &failCloseOnceEngine{Engine: sh._engine, err: err, closeFirst: closeFirst}
 	return true
 }

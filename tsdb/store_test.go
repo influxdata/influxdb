@@ -268,34 +268,54 @@ func TestStore_Close_Concurrent(t *testing.T) {
 
 // TestStore_Close_RetriesAfterFailure checks that a Close that fails leaves the
 // store rejecting work, and that calling Close again finishes the job, so the
-// store can be reopened.
+// store can be reopened. The engine close fails either before the engine has
+// closed anything, or after it has closed everything it could, in which case
+// the retry closes an engine whose field set is already closed.
 func TestStore_Close_RetriesAfterFailure(t *testing.T) {
 	t.Parallel()
 
 	for _, index := range tsdb.RegisteredIndexes() {
-		t.Run(index, func(t *testing.T) {
-			s := MustOpenStore(t, index)
-			t.Cleanup(func() { s.CloseStore(t, index) })
-			require.NoError(t, s.CreateShard("db0", "rp0", 1, true), "creating shard")
-			require.NoError(t, s.CreateShard("db0", "rp0", 2, true), "creating shard")
-			sh := s.Shard(1)
-			require.NotNil(t, sh, "expected shard")
+		for _, tc := range []struct {
+			name       string
+			closeFirst bool
+		}{
+			{name: "engine left open", closeFirst: false},
+			{name: "engine already closed", closeFirst: true},
+		} {
+			t.Run(index+"/"+tc.name, func(t *testing.T) {
+				s := MustOpenStore(t, index)
+				t.Cleanup(func() { s.CloseStore(t, index) })
+				require.NoError(t, s.CreateShard("db0", "rp0", 1, true), "creating shard")
+				require.NoError(t, s.CreateShard("db0", "rp0", 2, true), "creating shard")
+				sh := s.Shard(1)
+				require.NotNil(t, sh, "expected shard")
+				// Leave a field changes file behind, so that closing the
+				// field set has fields.idx to rewrite.
+				require.NoError(t, s.WriteToShard(tsdb.WriteContext{}, 1, []models.Point{
+					models.MustNewPoint("cpu", models.NewTags(map[string]string{"host": "a"}),
+						map[string]interface{}{"value": 1.0}, time.Unix(1, 0)),
+				}), "writing point")
 
-			closeErr := errors.New("injected engine close failure")
-			require.True(t, s.FailNextEngineCloseForTest(1, closeErr), "shard not open")
+				closeErr := errors.New("injected engine close failure")
+				require.True(t, s.FailNextEngineCloseForTest(1, closeErr, tc.closeFirst), "shard not open")
 
-			require.ErrorIs(t, s.Store.Close(), closeErr, "first Close")
-			require.ErrorIs(t, s.DeleteShard(2), tsdb.ErrStoreClosed, "DeleteShard after failed Close")
+				require.ErrorIs(t, s.Store.Close(), closeErr, "first Close")
+				require.ErrorIs(t, s.DeleteShard(2), tsdb.ErrStoreClosed, "DeleteShard after failed Close")
 
-			require.NoError(t, s.Store.Close(), "retrying Close")
-			_, err := sh.Index()
-			require.ErrorIs(t, err, tsdb.ErrEngineClosed, "retry did not close the shard")
-			require.NoError(t, s.Store.Close(), "Close after successful retry")
+				require.NotPanics(t, func() {
+					require.NoError(t, s.Store.Close(), "retrying Close")
+				}, "retrying Close")
+				_, err := sh.Index()
+				require.ErrorIs(t, err, tsdb.ErrEngineClosed, "retry did not close the shard")
+				require.NoError(t, s.Store.Close(), "Close after successful retry")
 
-			require.NoError(t, s.Reopen(t), "reopening store")
-			require.NotNil(t, s.Shard(1), "shard 1 after reopen")
-			require.NotNil(t, s.Shard(2), "shard 2 after reopen")
-		})
+				require.NoError(t, s.Reopen(t), "reopening store")
+				require.NotNil(t, s.Shard(1), "shard 1 after reopen")
+				require.NotNil(t, s.Shard(2), "shard 2 after reopen")
+				mf := s.Shard(1).MeasurementFields([]byte("cpu"))
+				require.NotNil(t, mf.Field("value"), "field lost across failed Close and retry")
+			})
+		}
 	}
 }
 
