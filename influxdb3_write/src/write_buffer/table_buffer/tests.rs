@@ -116,6 +116,64 @@ async fn test_partitioned_table_buffer_batches() {
 }
 
 #[tokio::test]
+async fn test_snapshot_batches_after_schema_evolution() {
+    let writer = TestWriter::new().await;
+    let rows = writer
+        .write_to_rows("tbl,tag=a value=1i 1\ntbl,tag=b value=2i 2", 0)
+        .await;
+    let table_def = writer.db_schema().table_definition("tbl").unwrap();
+    let mut table_buffer = TableBuffer::new();
+    table_buffer.buffer_chunk(0, &rows);
+    let snapshots = table_buffer.snapshot(table_def, i64::MAX);
+    let frozen = &snapshots[0].record_batch;
+
+    let rows = writer
+        .write_to_rows(
+            "tbl,tag=c,new_tag=x value=3i,b=true,f=1.5,i=-1i,s=\"new\",u=2u 3",
+            0,
+        )
+        .await;
+    let table_def = writer.db_schema().table_definition("tbl").unwrap();
+    table_buffer.buffer_chunk(0, &rows);
+    let partitioned = table_buffer
+        .partitioned_record_batches(Arc::clone(&table_def), &ChunkFilter::default())
+        .unwrap();
+    let buffered = partitioned.get(&0).unwrap();
+    assert_eq!(buffered.snapshotting.len(), 1);
+    assert_eq!(buffered.live.len(), 1);
+    assert_eq!(
+        buffered.snapshotting_min_max,
+        Some(TimestampMinMax::new(1, 2))
+    );
+    assert_eq!(buffered.live_min_max, Some(TimestampMinMax::new(3, 3)));
+    let batch = &buffered.snapshotting[0];
+    assert_eq!(batch.schema(), table_def.schema.as_arrow());
+    assert_eq!(batch.num_rows(), frozen.num_rows());
+    for field in batch.schema().fields() {
+        let column = batch.column_by_name(field.name()).unwrap();
+        if let Some(original) = frozen.column_by_name(field.name()) {
+            assert!(Arc::ptr_eq(original, column));
+        } else {
+            assert_eq!(column.data_type(), field.data_type());
+            assert_eq!(column.null_count(), frozen.num_rows());
+        }
+    }
+    assert_batches_eq!(
+        [
+            "+---+---+---+---------+---+-----+--------------------------------+---+-------+",
+            "| b | f | i | new_tag | s | tag | time                           | u | value |",
+            "+---+---+---+---------+---+-----+--------------------------------+---+-------+",
+            "|   |   |   |         |   | a   | 1970-01-01T00:00:00.000000001Z |   | 1     |",
+            "|   |   |   |         |   | b   | 1970-01-01T00:00:00.000000002Z |   | 2     |",
+            "+---+---+---+---------+---+-----+--------------------------------+---+-------+",
+        ],
+        &buffered.snapshotting
+    );
+    // Query alignment must not change the batch already handed to persistence.
+    assert_eq!(table_buffer.snapshotting_chunks[0].record_batch, *frozen);
+}
+
+#[tokio::test]
 async fn test_computed_size_of_buffer() {
     let writer = TestWriter::new().await;
 
