@@ -396,6 +396,13 @@ func TestService_Diagnostics_Reload(t *testing.T) {
 	})
 }
 
+// TestService_Open_NoConfig verifies that a Service not created by NewService
+// fails to open instead of running without a configuration.
+func TestService_Open_NoConfig(t *testing.T) {
+	var s httpd.Service
+	require.ErrorIs(t, s.Open(), httpd.ErrNoConfig)
+}
+
 // TestService_Open_ClientCertAuth verifies that, when configured with a client
 // auth type and a client CA, the httpd service enforces mutual TLS: a client
 // presenting a certificate signed by the configured CA is authenticated, while

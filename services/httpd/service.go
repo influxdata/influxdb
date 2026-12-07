@@ -12,12 +12,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/influxdata/influxdb/models"
 	"github.com/influxdata/influxdb/monitor/diagnostics"
+	"github.com/influxdata/influxdb/pkg/atomicvalue"
 	"github.com/influxdata/influxdb/pkg/tlsconfig"
 	"go.uber.org/zap"
 )
@@ -58,6 +58,10 @@ const (
 	StatAnonymousUser = "(anonymous)"
 )
 
+// ErrNoConfig is returned by Open when the Service has no configuration,
+// which means it was not created by NewService.
+var ErrNoConfig = errors.New("httpd: service has no configuration; create it with NewService")
+
 // Service manages the listener and handler for an HTTP endpoint.
 type Service struct {
 	// Fields above mu are not protected by mu and should be read-only after being
@@ -89,9 +93,9 @@ type Service struct {
 	// settings replaced (see Config.withTLSSettingsFrom). Other settings don't
 	// reload and keep the values the service was created with.
 	//
-	// conf is not protected by mu, so reading it never waits on Open or Close.
-	// Never modify the Config it points to; store a new one instead.
-	conf atomic.Pointer[Config]
+	// Writers hold mu so that conf stays in step with tlsManager. Readers
+	// don't need mu. NewService sets conf, and Open fails without it.
+	conf atomicvalue.Value[Config]
 
 	// mu protects the fields that follow.
 	mu sync.RWMutex
@@ -131,7 +135,7 @@ func NewService(c Config, certMonitor *tlsconfig.TLSCertMonitor) *Service {
 		},
 		Logger: zap.NewNop(),
 	}
-	s.conf.Store(&c)
+	s.conf.Init(c)
 	s.closeFunc = sync.OnceValue(s.doClose)
 	if c.UnixSocketGroup != nil {
 		s.unixSocketGroup = int(*c.UnixSocketGroup)
@@ -144,6 +148,11 @@ func NewService(c Config, certMonitor *tlsconfig.TLSCertMonitor) *Service {
 func (s *Service) Open() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// Check first: without NewService, Logger and Handler are nil too.
+	if !s.conf.IsSet() {
+		return ErrNoConfig
+	}
 
 	s.Logger.Info("Starting HTTP service", zap.Bool("authentication", s.Handler.Config.AuthEnabled))
 
@@ -311,15 +320,20 @@ func (s *Service) PrepareReloadConfig(c Config) (func() error, error) {
 	}
 
 	return func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
 		if err := apply(); err != nil {
 			return err
 		}
 
-		// Record the TLS settings now in effect. Reloads are applied one at a
-		// time, and only the TLS settings ever change, so a plain store does
-		// not lose a concurrent update.
-		updated := s.conf.Load().withTLSSettingsFrom(c)
-		s.conf.Store(&updated)
+		// Record the TLS settings now in effect.
+		err := s.conf.Update(func(cur Config) (Config, error) {
+			return cur.withTLSSettingsFrom(c), nil
+		})
+		if err != nil {
+			return fmt.Errorf("httpd: error recording reloaded TLS settings: %w", err)
+		}
 		return nil
 	}, nil
 }
