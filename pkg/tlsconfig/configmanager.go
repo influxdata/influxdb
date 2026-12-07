@@ -1047,9 +1047,9 @@ type managedListener struct {
 	// manager is the config manager to retrieve TLS configurations from.
 	manager *TLSConfigManager
 
-	// commonTLSConfig provides a common tls.Config for all incoming connections
+	// listenerTLSConfig provides a common tls.Config for all incoming connections
 	// on this listener so that session resumption works properly.
-	commonTLSConfig *tls.Config
+	listenerTLSConfig *tls.Config
 }
 
 // newManagedListener creates a new managedListener wrapping l and using manager
@@ -1058,7 +1058,7 @@ func newManagedListener(l net.Listener, manager *TLSConfigManager) *managedListe
 	return &managedListener{
 		Listener: l,
 		manager:  manager,
-		commonTLSConfig: &tls.Config{
+		listenerTLSConfig: &tls.Config{
 			GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 				var tlsConfig *tls.Config
 
@@ -1069,6 +1069,9 @@ func newManagedListener(l net.Listener, manager *TLSConfigManager) *managedListe
 				} else {
 					// It's impossible to get here if Accept is implemented properly.
 					// Use the manager's current config as a fallback.
+					manager.logger.Warn("GetConfigForClient: Connection is not configured. Defaulting to current TLS configuration.",
+						zap.String("localAddr", hello.Conn.LocalAddr().String()),
+						zap.String("remoteAddr", hello.Conn.RemoteAddr().String()))
 					tlsConfig = manager.TLSConfig()
 				}
 				if tlsConfig == nil {
@@ -1095,7 +1098,7 @@ func (ml *managedListener) Accept() (net.Conn, error) {
 		// method because that will cause session resumption to break because it's not
 		// a common tls.Config across connections. We must use a configuredConn to
 		// bundle the connection with its TLS config.
-		return tls.Server(newConfiguredConn(conn, tlsConfig), ml.commonTLSConfig), nil
+		return tls.Server(newConfiguredConn(conn, tlsConfig), ml.listenerTLSConfig), nil
 	}
 	return conn, nil
 }
