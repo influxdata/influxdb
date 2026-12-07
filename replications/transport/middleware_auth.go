@@ -100,6 +100,9 @@ func (a authCheckingService) authUpdateReplication(ctx context.Context, id platf
 	if _, _, err := authorizer.AuthorizeWrite(ctx, influxdb.ReplicationsResourceType, id, r.OrgID); err != nil {
 		return err
 	}
+	if _, _, err := authorizer.AuthorizeRead(ctx, influxdb.ReplicationsResourceType, id, r.OrgID); err != nil {
+		return err
+	}
 	if request.RemoteID != nil {
 		if _, _, err := authorizer.AuthorizeRead(ctx, influxdb.RemotesResourceType, *request.RemoteID, r.OrgID); err != nil {
 			return err

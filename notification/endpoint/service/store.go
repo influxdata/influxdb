@@ -119,6 +119,7 @@ func (s *Store) updateNotificationEndpoint(ctx context.Context, tx kv.Tx, id pla
 
 	// ID and OrganizationID can not be updated
 	edp.SetCreatedAt(current.GetCRUDLog().CreatedAt)
+	edp.SetOrgID(current.GetOrgID())
 	edp.SetUpdatedAt(s.TimeGenerator.Now())
 
 	if err := edp.Valid(); err != nil {

@@ -496,15 +496,6 @@ func (h *BucketHandler) handlePatchBucket(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if reqBody.Name != nil {
-		b, err := h.bucketSvc.FindBucketByID(r.Context(), *id)
-		if err != nil {
-			h.api.Err(w, r, err)
-			return
-		}
-		b.Name = *reqBody.Name
-	}
-
 	b, err := h.bucketSvc.UpdateBucket(r.Context(), *id, *reqBody.toInfluxDB())
 	if err != nil {
 		h.api.Err(w, r, err)

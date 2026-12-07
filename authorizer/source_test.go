@@ -426,6 +426,37 @@ func TestSourceService_UpdateSource(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "write-only unauthorized to update source",
+			fields: fields{
+				SourceService: &mock.SourceService{
+					FindSourceByIDFn: func(ctx context.Context, id platform.ID) (*influxdb.Source, error) {
+						return &influxdb.Source{
+							ID:             1,
+							OrganizationID: 10,
+						}, nil
+					},
+				},
+			},
+			args: args{
+				id: 1,
+				permissions: []influxdb.Permission{
+					{
+						Action: "write",
+						Resource: influxdb.Resource{
+							Type: influxdb.SourcesResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
+					},
+				},
+			},
+			wants: wants{
+				err: &errors.Error{
+					Msg:  "read:orgs/000000000000000a/sources/0000000000000001 is unauthorized",
+					Code: errors.EUnauthorized,
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {

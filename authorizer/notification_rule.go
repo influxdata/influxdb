@@ -69,9 +69,9 @@ func (s *NotificationRuleStore) UpdateNotificationRule(ctx context.Context, id p
 	return s.s.UpdateNotificationRule(ctx, id, upd, userID)
 }
 
-// PatchNotificationRule checks to see if the authorizer on context has write access to the notification rule provided.
+// PatchNotificationRule checks to see if the authorizer on context has read and write access to the notification rule provided.
 func (s *NotificationRuleStore) PatchNotificationRule(ctx context.Context, id platform.ID, upd influxdb.NotificationRuleUpdate) (influxdb.NotificationRule, error) {
-	nr, err := s.s.FindNotificationRuleByID(ctx, id)
+	nr, err := s.FindNotificationRuleByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}

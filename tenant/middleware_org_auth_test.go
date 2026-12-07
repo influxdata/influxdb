@@ -317,8 +317,8 @@ func TestOrgService_UpdateOrganization(t *testing.T) {
 		OrgService influxdb.OrganizationService
 	}
 	type args struct {
-		id         platform.ID
-		permission influxdb.Permission
+		id          platform.ID
+		permissions []influxdb.Permission
 	}
 	type wants struct {
 		err error
@@ -343,11 +343,20 @@ func TestOrgService_UpdateOrganization(t *testing.T) {
 			},
 			args: args{
 				id: 1,
-				permission: influxdb.Permission{
-					Action: "write",
-					Resource: influxdb.Resource{
-						Type: influxdb.OrgsResourceType,
-						ID:   influxdbtesting.IDPtr(1),
+				permissions: []influxdb.Permission{
+					{
+						Action: "write",
+						Resource: influxdb.Resource{
+							Type: influxdb.OrgsResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
+					},
+					{
+						Action: "read",
+						Resource: influxdb.Resource{
+							Type: influxdb.OrgsResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
 					},
 				},
 			},
@@ -368,17 +377,39 @@ func TestOrgService_UpdateOrganization(t *testing.T) {
 			},
 			args: args{
 				id: 1,
-				permission: influxdb.Permission{
+				permissions: []influxdb.Permission{{
 					Action: "read",
 					Resource: influxdb.Resource{
 						Type: influxdb.OrgsResourceType,
 						ID:   influxdbtesting.IDPtr(1),
 					},
-				},
+				}},
 			},
 			wants: wants{
 				err: &errors.Error{
 					Msg:  "write:orgs/0000000000000001 is unauthorized",
+					Code: errors.EUnauthorized,
+				},
+			},
+		},
+		{
+			name: "write-only unauthorized to update org",
+			fields: fields{
+				OrgService: &mock.OrganizationService{},
+			},
+			args: args{
+				id: 1,
+				permissions: []influxdb.Permission{{
+					Action: "write",
+					Resource: influxdb.Resource{
+						Type: influxdb.OrgsResourceType,
+						ID:   influxdbtesting.IDPtr(1),
+					},
+				}},
+			},
+			wants: wants{
+				err: &errors.Error{
+					Msg:  "read:orgs/0000000000000001 is unauthorized",
 					Code: errors.EUnauthorized,
 				},
 			},
@@ -390,7 +421,7 @@ func TestOrgService_UpdateOrganization(t *testing.T) {
 			s := tenant.NewAuthedOrgService(tt.fields.OrgService)
 
 			ctx := context.Background()
-			ctx = influxdbcontext.SetAuthorizer(ctx, mock.NewMockAuthorizer(false, []influxdb.Permission{tt.args.permission}))
+			ctx = influxdbcontext.SetAuthorizer(ctx, mock.NewMockAuthorizer(false, tt.args.permissions))
 
 			_, err := s.UpdateOrganization(ctx, tt.args.id, influxdb.OrganizationUpdate{})
 			influxdbtesting.ErrorsEqual(t, err, tt.wants.err)

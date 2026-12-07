@@ -335,6 +335,13 @@ func TestLabelService_UpdateLabel(t *testing.T) {
 							ID:   influxdbtesting.IDPtr(1),
 						},
 					},
+					{
+						Action: influxdb.ReadAction,
+						Resource: influxdb.Resource{
+							Type: influxdb.LabelsResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
+					},
 				},
 			},
 			wants: wants{
@@ -374,6 +381,37 @@ func TestLabelService_UpdateLabel(t *testing.T) {
 			wants: wants{
 				err: &errors.Error{
 					Msg:  "write:orgs/020f755c3c083000/labels/0000000000000001 is unauthorized",
+					Code: errors.EUnauthorized,
+				},
+			},
+		},
+		{
+			name: "write-only unauthorized to update label",
+			fields: fields{
+				LabelService: &mock.LabelService{
+					FindLabelByIDFn: func(ctc context.Context, id platform.ID) (*influxdb.Label, error) {
+						return &influxdb.Label{
+							ID:    1,
+							OrgID: orgOneInfluxID,
+						}, nil
+					},
+				},
+			},
+			args: args{
+				id: 1,
+				permissions: []influxdb.Permission{
+					{
+						Action: influxdb.WriteAction,
+						Resource: influxdb.Resource{
+							Type: influxdb.LabelsResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
+					},
+				},
+			},
+			wants: wants{
+				err: &errors.Error{
+					Msg:  "read:orgs/020f755c3c083000/labels/0000000000000001 is unauthorized",
 					Code: errors.EUnauthorized,
 				},
 			},

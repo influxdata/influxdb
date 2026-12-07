@@ -78,7 +78,7 @@ func (s *ScraperTargetStoreService) AddTarget(ctx context.Context, st *influxdb.
 	return s.s.AddTarget(ctx, st, userID)
 }
 
-// UpdateTarget checks to see if the authorizer on context has write access to the scraper target provided.
+// UpdateTarget checks to see if the authorizer on context has read and write access to the scraper target provided.
 // The updated target's bucket must be in the updated target's organization, and the caller must be able to
 // write to it. Moving the target to a different organization requires create access to scrapers in that organization.
 func (s *ScraperTargetStoreService) UpdateTarget(ctx context.Context, upd *influxdb.ScraperTarget, userID platform.ID) (*influxdb.ScraperTarget, error) {
@@ -87,6 +87,9 @@ func (s *ScraperTargetStoreService) UpdateTarget(ctx context.Context, upd *influ
 		return nil, err
 	}
 	if _, _, err := AuthorizeWrite(ctx, influxdb.ScraperResourceType, upd.ID, st.OrgID); err != nil {
+		return nil, err
+	}
+	if _, _, err := AuthorizeRead(ctx, influxdb.ScraperResourceType, upd.ID, st.OrgID); err != nil {
 		return nil, err
 	}
 	if _, _, err := AuthorizeWrite(ctx, influxdb.BucketsResourceType, st.BucketID, st.OrgID); err != nil {

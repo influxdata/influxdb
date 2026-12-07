@@ -131,6 +131,7 @@ func Test_UpdateNotebook(t *testing.T) {
 		name          string
 		notebookOrg   *platform.ID
 		permissionOrg *platform.ID
+		actions       []influxdb.Action
 		wantRet       *influxdb.Notebook
 		wantErr       error
 	}{
@@ -138,6 +139,7 @@ func Test_UpdateNotebook(t *testing.T) {
 			"authorized to update notebook by id",
 			orgID1,
 			orgID1,
+			[]influxdb.Action{influxdb.WriteAction, influxdb.ReadAction},
 			newTestNotebook(*orgID1),
 			nil,
 		},
@@ -145,9 +147,21 @@ func Test_UpdateNotebook(t *testing.T) {
 			"not authorized to update notebook by id",
 			orgID1,
 			orgID2,
+			[]influxdb.Action{influxdb.WriteAction, influxdb.ReadAction},
 			nil,
 			&errors.Error{
 				Msg:  fmt.Sprintf("write:orgs/%s/notebooks/%s is unauthorized", orgID1, nbID),
+				Code: errors.EUnauthorized,
+			},
+		},
+		{
+			"write-only not authorized to update notebook by id",
+			orgID1,
+			orgID1,
+			[]influxdb.Action{influxdb.WriteAction},
+			nil,
+			&errors.Error{
+				Msg:  fmt.Sprintf("read:orgs/%s/notebooks/%s is unauthorized", orgID1, nbID),
 				Code: errors.EUnauthorized,
 			},
 		},
@@ -163,7 +177,10 @@ func Test_UpdateNotebook(t *testing.T) {
 				GetNotebook(gomock.Any(), *nbID).
 				Return(newTestNotebook(*tt.notebookOrg), nil)
 
-			perm := newTestNotebooksPermission(influxdb.WriteAction, tt.permissionOrg)
+			var perms []influxdb.Permission
+			for _, a := range tt.actions {
+				perms = append(perms, newTestNotebooksPermission(a, tt.permissionOrg))
+			}
 			nb := newTestReqBody(*tt.notebookOrg)
 
 			if tt.wantErr == nil {
@@ -172,7 +189,7 @@ func Test_UpdateNotebook(t *testing.T) {
 					Return(tt.wantRet, nil)
 			}
 
-			ctx := influxdbcontext.SetAuthorizer(context.Background(), mock.NewMockAuthorizer(false, []influxdb.Permission{perm}))
+			ctx := influxdbcontext.SetAuthorizer(context.Background(), mock.NewMockAuthorizer(false, perms))
 			got, err := s.UpdateNotebook(ctx, *nbID, nb)
 			require.Equal(t, tt.wantErr, err)
 			require.Equal(t, tt.wantRet, got)

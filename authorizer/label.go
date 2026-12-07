@@ -5,6 +5,7 @@ import (
 
 	"github.com/influxdata/influxdb/v2"
 	"github.com/influxdata/influxdb/v2/kit/platform"
+	"github.com/influxdata/influxdb/v2/kit/platform/errors"
 )
 
 var _ influxdb.LabelService = (*LabelService)(nil)
@@ -92,16 +93,22 @@ func (s *LabelService) CreateLabelMapping(ctx context.Context, m *influxdb.Label
 	if _, _, err := AuthorizeWrite(ctx, m.ResourceType, m.ResourceID, l.OrgID); err != nil {
 		return err
 	}
+	if err := s.requireResourceInOrg(ctx, m, l.OrgID); err != nil {
+		return err
+	}
 	return s.s.CreateLabelMapping(ctx, m)
 }
 
-// UpdateLabel checks to see if the authorizer on context has write access to the label provided.
+// UpdateLabel checks to see if the authorizer on context has read and write access to the label provided.
 func (s *LabelService) UpdateLabel(ctx context.Context, id platform.ID, upd influxdb.LabelUpdate) (*influxdb.Label, error) {
 	l, err := s.s.FindLabelByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if _, _, err := AuthorizeWrite(ctx, influxdb.LabelsResourceType, l.ID, l.OrgID); err != nil {
+		return nil, err
+	}
+	if _, _, err := AuthorizeRead(ctx, influxdb.LabelsResourceType, l.ID, l.OrgID); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateLabel(ctx, id, upd)
@@ -132,4 +139,16 @@ func (s *LabelService) DeleteLabelMapping(ctx context.Context, m *influxdb.Label
 		return err
 	}
 	return s.s.DeleteLabelMapping(ctx, m)
+}
+
+// requireResourceInOrg treats a resource outside orgID as one that does not exist.
+func (s *LabelService) requireResourceInOrg(ctx context.Context, m *influxdb.LabelMapping, orgID platform.ID) error {
+	resourceOrgID, err := s.orgIDResolver.FindResourceOrganizationID(ctx, m.ResourceType, m.ResourceID)
+	if err != nil && errors.ErrorCode(err) != errors.ENotFound {
+		return err
+	}
+	if err != nil || resourceOrgID != orgID {
+		return &errors.Error{Code: errors.ENotFound, Msg: "resource not found"}
+	}
+	return nil
 }

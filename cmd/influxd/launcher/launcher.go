@@ -1403,6 +1403,9 @@ func (m *Launcher) run(ctx context.Context, opts *InfluxdOpts) (err error) {
 		labelSvc = label.NewLabelLogger(m.log.With(zap.String("handler", "labels")), labelSvc)
 		labelSvc = label.NewLabelMetrics(m.reg, labelSvc)
 		labelHandler = label.NewHTTPLabelHandler(m.log, labelSvc)
+
+		// Every route uses the same label service.
+		b.LabelService = labelSvc
 	}
 
 	// feature flagging for new authorization service
@@ -2021,6 +2024,12 @@ func (m *Launcher) DBRPMappingService() platform.DBRPMappingService {
 
 func (m *Launcher) SessionService() platform.SessionService {
 	return m.apibackend.SessionService
+}
+
+// KVStore returns the internal key-value store.
+// This is exported primarily for testing purposes.
+func (m *Launcher) KVStore() kv.Store {
+	return m.kvStore
 }
 
 // newHealthCredentialResolver builds the resolver /health and /ready use to

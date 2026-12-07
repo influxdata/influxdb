@@ -75,9 +75,12 @@ func (s *AuthedOrgService) CreateOrganization(ctx context.Context, o *influxdb.O
 	return s.s.CreateOrganization(ctx, o)
 }
 
-// UpdateOrganization checks to see if the authorizer on context has write access to the organization provided.
+// UpdateOrganization checks to see if the authorizer on context has read and write access to the organization provided.
 func (s *AuthedOrgService) UpdateOrganization(ctx context.Context, id platform.ID, upd influxdb.OrganizationUpdate) (*influxdb.Organization, error) {
 	if _, _, err := authorizer.AuthorizeWriteOrg(ctx, id); err != nil {
+		return nil, err
+	}
+	if _, _, err := authorizer.AuthorizeReadOrg(ctx, id); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateOrganization(ctx, id, upd)
