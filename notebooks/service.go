@@ -90,7 +90,7 @@ func (s *Service) UpdateNotebook(ctx context.Context, id platform.ID, update *in
 	}
 
 	query := `
-		UPDATE notebooks SET org_id = :org_id, name = :name, spec = :spec, updated_at = :updated_at
+		UPDATE notebooks SET name = :name, spec = :spec, updated_at = :updated_at
 		WHERE id = :id`
 
 	_, err := s.store.DB.NamedExecContext(ctx, query, &n)

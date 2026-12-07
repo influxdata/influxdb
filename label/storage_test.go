@@ -9,10 +9,12 @@ import (
 	"github.com/influxdata/influxdb/v2"
 	"github.com/influxdata/influxdb/v2/inmem"
 	"github.com/influxdata/influxdb/v2/kit/platform"
+	"github.com/influxdata/influxdb/v2/kit/platform/errors"
 	"github.com/influxdata/influxdb/v2/kv"
 	"github.com/influxdata/influxdb/v2/kv/migration/all"
 	"github.com/influxdata/influxdb/v2/label"
 	"github.com/influxdata/influxdb/v2/mock"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
 
@@ -279,4 +281,44 @@ func TestLabels(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeleteLabelMapping_ResourceType(t *testing.T) {
+	ctx := context.Background()
+	kvStore := inmem.NewKVStore()
+	require.NoError(t, all.Up(ctx, zaptest.NewLogger(t), kvStore))
+	s, err := label.NewStore(kvStore)
+	require.NoError(t, err)
+
+	m := &influxdb.LabelMapping{LabelID: 1, ResourceID: 2, ResourceType: influxdb.DashboardsResourceType}
+	require.NoError(t, s.Update(ctx, func(tx kv.Tx) error {
+		mock.SetIDForFunc(&s.IDGenerator, m.LabelID, func() {
+			err = s.CreateLabel(ctx, tx, &influxdb.Label{Name: "l", OrgID: 1})
+		})
+		if err != nil {
+			return err
+		}
+		return s.CreateLabelMapping(ctx, tx, m)
+	}))
+
+	mappedLabels := func() []*influxdb.Label {
+		var ls []*influxdb.Label
+		require.NoError(t, s.View(ctx, func(tx kv.Tx) error {
+			return s.FindResourceLabels(ctx, tx, influxdb.LabelMappingFilter{ResourceID: m.ResourceID}, &ls)
+		}))
+		return ls
+	}
+
+	wrongType := *m
+	wrongType.ResourceType = influxdb.BucketsResourceType
+	err = s.Update(ctx, func(tx kv.Tx) error {
+		return s.DeleteLabelMapping(ctx, tx, &wrongType)
+	})
+	require.Equal(t, errors.ENotFound, errors.ErrorCode(err))
+	require.Len(t, mappedLabels(), 1)
+
+	require.NoError(t, s.Update(ctx, func(tx kv.Tx) error {
+		return s.DeleteLabelMapping(ctx, tx, m)
+	}))
+	require.Empty(t, mappedLabels())
 }

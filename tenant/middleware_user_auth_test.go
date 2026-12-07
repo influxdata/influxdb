@@ -319,8 +319,8 @@ func TestUserService_UpdateUser(t *testing.T) {
 		UserService influxdb.UserService
 	}
 	type args struct {
-		id         platform.ID
-		permission influxdb.Permission
+		id          platform.ID
+		permissions []influxdb.Permission
 	}
 	type wants struct {
 		err error
@@ -345,11 +345,20 @@ func TestUserService_UpdateUser(t *testing.T) {
 			},
 			args: args{
 				id: 1,
-				permission: influxdb.Permission{
-					Action: "write",
-					Resource: influxdb.Resource{
-						Type: influxdb.UsersResourceType,
-						ID:   influxdbtesting.IDPtr(1),
+				permissions: []influxdb.Permission{
+					{
+						Action: "write",
+						Resource: influxdb.Resource{
+							Type: influxdb.UsersResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
+					},
+					{
+						Action: "read",
+						Resource: influxdb.Resource{
+							Type: influxdb.UsersResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
 					},
 				},
 			},
@@ -370,17 +379,39 @@ func TestUserService_UpdateUser(t *testing.T) {
 			},
 			args: args{
 				id: 1,
-				permission: influxdb.Permission{
+				permissions: []influxdb.Permission{{
 					Action: "read",
 					Resource: influxdb.Resource{
 						Type: influxdb.UsersResourceType,
 						ID:   influxdbtesting.IDPtr(1),
 					},
-				},
+				}},
 			},
 			wants: wants{
 				err: &errors.Error{
 					Msg:  "write:users/0000000000000001 is unauthorized",
+					Code: errors.EUnauthorized,
+				},
+			},
+		},
+		{
+			name: "write-only unauthorized to update user",
+			fields: fields{
+				UserService: &mock.UserService{},
+			},
+			args: args{
+				id: 1,
+				permissions: []influxdb.Permission{{
+					Action: "write",
+					Resource: influxdb.Resource{
+						Type: influxdb.UsersResourceType,
+						ID:   influxdbtesting.IDPtr(1),
+					},
+				}},
+			},
+			wants: wants{
+				err: &errors.Error{
+					Msg:  "read:users/0000000000000001 is unauthorized",
 					Code: errors.EUnauthorized,
 				},
 			},
@@ -392,7 +423,7 @@ func TestUserService_UpdateUser(t *testing.T) {
 			s := tenant.NewAuthedUserService(tt.fields.UserService)
 
 			ctx := context.Background()
-			ctx = icontext.SetAuthorizer(ctx, mock.NewMockAuthorizer(false, []influxdb.Permission{tt.args.permission}))
+			ctx = icontext.SetAuthorizer(ctx, mock.NewMockAuthorizer(false, tt.args.permissions))
 
 			_, err := s.UpdateUser(ctx, tt.args.id, influxdb.UserUpdate{})
 			influxdbtesting.ErrorsEqual(t, err, tt.wants.err)

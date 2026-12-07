@@ -460,7 +460,7 @@ func TestNotificationRuleStore_PatchNotificationRule(t *testing.T) {
 			},
 		},
 		{
-			name: "unauthorized to patch notificationRule",
+			name: "read-only token can't patch notificationRule",
 			fields: fields{
 				NotificationRuleStore: &mock.NotificationRuleStore{
 					FindNotificationRuleByIDF: func(ctc context.Context, id platform.ID) (influxdb.NotificationRule, error) {
@@ -488,7 +488,7 @@ func TestNotificationRuleStore_PatchNotificationRule(t *testing.T) {
 						Action: influxdb.ReadAction,
 						Resource: influxdb.Resource{
 							Type:  influxdb.NotificationRuleResourceType,
-							OrgID: influxdbtesting.IDPtr(1),
+							OrgID: influxdbtesting.IDPtr(10),
 						},
 					},
 				},

@@ -64,13 +64,16 @@ func (s *SourceService) CreateSource(ctx context.Context, src *influxdb.Source) 
 	return s.s.CreateSource(ctx, src)
 }
 
-// UpdateSource checks to see if the authorizer on context has write access to the source provided.
+// UpdateSource checks to see if the authorizer on context has read and write access to the source provided.
 func (s *SourceService) UpdateSource(ctx context.Context, id platform.ID, upd influxdb.SourceUpdate) (*influxdb.Source, error) {
 	src, err := s.s.FindSourceByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if _, _, err := AuthorizeWrite(ctx, influxdb.SourcesResourceType, src.ID, src.OrganizationID); err != nil {
+		return nil, err
+	}
+	if _, _, err := AuthorizeRead(ctx, influxdb.SourcesResourceType, src.ID, src.OrganizationID); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateSource(ctx, id, upd)
