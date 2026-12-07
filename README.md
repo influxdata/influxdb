@@ -80,3 +80,7 @@ The open source software we build is licensed under the permissive MIT or Apache
 
 ## Interested in joining the team building InfluxDB?
 Check out current job openings at [www.influxdata.com/careers](https://www.influxdata.com/careers) today!
+
+## Related MCP server
+
+- [U.S. Treasury Fiscal Data MCP](https://mcpstamp.com/free-servers/us-treasury-fiscal-data-mcp/) gives financial and time-series AI agents zero-key access to Treasury yield series, federal debt balances, and exchange rates.
