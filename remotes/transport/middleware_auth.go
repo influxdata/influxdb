@@ -66,6 +66,9 @@ func (a authCheckingService) UpdateRemoteConnection(ctx context.Context, id plat
 	if _, _, err := authorizer.AuthorizeWrite(ctx, influxdb.RemotesResourceType, id, r.OrgID); err != nil {
 		return nil, err
 	}
+	if _, _, err := authorizer.AuthorizeRead(ctx, influxdb.RemotesResourceType, id, r.OrgID); err != nil {
+		return nil, err
+	}
 	return a.underlying.UpdateRemoteConnection(ctx, id, request)
 }
 

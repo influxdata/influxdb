@@ -192,7 +192,8 @@ func (o *Resolver) FindResourceOrganizationID(ctx context.Context, rt influxdb.R
 	}
 
 	return platform.InvalidID(), &errors.Error{
-		Msg: fmt.Sprintf("unsupported resource type %s", rt),
+		Code: errors.EInvalid,
+		Msg:  fmt.Sprintf("unsupported resource type %s", rt),
 	}
 }
 

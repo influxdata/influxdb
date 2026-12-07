@@ -43,13 +43,16 @@ func (s *NotebookService) CreateNotebook(ctx context.Context, create *influxdb.N
 	return s.s.CreateNotebook(ctx, create)
 }
 
-// UpdateNotebook checks to see if the authorizer on context has write access to the notebook provided.
+// UpdateNotebook checks to see if the authorizer on context has read and write access to the notebook provided.
 func (s *NotebookService) UpdateNotebook(ctx context.Context, id platform.ID, update *influxdb.NotebookReqBody) (*influxdb.Notebook, error) {
 	nb, err := s.s.GetNotebook(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if _, _, err := AuthorizeWrite(ctx, influxdb.NotebooksResourceType, id, nb.OrgID); err != nil {
+		return nil, err
+	}
+	if _, _, err := AuthorizeRead(ctx, influxdb.NotebooksResourceType, id, nb.OrgID); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateNotebook(ctx, id, update)

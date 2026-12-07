@@ -373,6 +373,46 @@ func TestScraperTargetStoreService_UpdateTarget(t *testing.T) {
 			},
 		},
 		{
+			name: "write-only unauthorized to update scraper",
+			fields: fields{
+				ScraperTargetStoreService: &mock.ScraperTargetStoreService{
+					GetTargetByIDF: func(ctc context.Context, id platform.ID) (*influxdb.ScraperTarget, error) {
+						return &influxdb.ScraperTarget{
+							ID:       1,
+							OrgID:    10,
+							BucketID: 100,
+						}, nil
+					},
+				},
+			},
+			args: args{
+				id:       1,
+				bucketID: 100,
+				permissions: []influxdb.Permission{
+					{
+						Action: influxdb.WriteAction,
+						Resource: influxdb.Resource{
+							Type: influxdb.ScraperResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
+					},
+					{
+						Action: influxdb.WriteAction,
+						Resource: influxdb.Resource{
+							Type: influxdb.BucketsResourceType,
+							ID:   influxdbtesting.IDPtr(100),
+						},
+					},
+				},
+			},
+			wants: wants{
+				err: &errors.Error{
+					Msg:  "read:orgs/000000000000000a/scrapers/0000000000000001 is unauthorized",
+					Code: errors.EUnauthorized,
+				},
+			},
+		},
+		{
 			name: "unauthorized to write to bucket",
 			fields: fields{
 				ScraperTargetStoreService: &mock.ScraperTargetStoreService{
@@ -398,6 +438,13 @@ func TestScraperTargetStoreService_UpdateTarget(t *testing.T) {
 				permissions: []influxdb.Permission{
 					{
 						Action: influxdb.WriteAction,
+						Resource: influxdb.Resource{
+							Type: influxdb.ScraperResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
+					},
+					{
+						Action: influxdb.ReadAction,
 						Resource: influxdb.Resource{
 							Type: influxdb.ScraperResourceType,
 							ID:   influxdbtesting.IDPtr(1),
@@ -434,6 +481,13 @@ func TestScraperTargetStoreService_UpdateTarget(t *testing.T) {
 				permissions: []influxdb.Permission{
 					{
 						Action: influxdb.WriteAction,
+						Resource: influxdb.Resource{
+							Type: influxdb.ScraperResourceType,
+							ID:   influxdbtesting.IDPtr(1),
+						},
+					},
+					{
+						Action: influxdb.ReadAction,
 						Resource: influxdb.Resource{
 							Type: influxdb.ScraperResourceType,
 							ID:   influxdbtesting.IDPtr(1),
@@ -491,6 +545,10 @@ func TestScraperTargetStoreService_UpdateTarget_unsetIDs(t *testing.T) {
 			Resource: influxdb.Resource{Type: influxdb.ScraperResourceType, ID: influxdbtesting.IDPtr(1)},
 		},
 		{
+			Action:   influxdb.ReadAction,
+			Resource: influxdb.Resource{Type: influxdb.ScraperResourceType, ID: influxdbtesting.IDPtr(1)},
+		},
+		{
 			Action:   influxdb.WriteAction,
 			Resource: influxdb.Resource{Type: influxdb.BucketsResourceType, ID: influxdbtesting.IDPtr(100)},
 		},
@@ -511,6 +569,10 @@ func TestScraperTargetStoreService_UpdateTarget_newBucket(t *testing.T) {
 			Resource: influxdb.Resource{Type: rt, ID: influxdbtesting.IDPtr(id)},
 		}
 	}
+	readScraper := influxdb.Permission{
+		Action:   influxdb.ReadAction,
+		Resource: influxdb.Resource{Type: influxdb.ScraperResourceType, ID: influxdbtesting.IDPtr(1)},
+	}
 
 	tests := []struct {
 		name        string
@@ -521,6 +583,7 @@ func TestScraperTargetStoreService_UpdateTarget_newBucket(t *testing.T) {
 			name: "unauthorized to write to the new bucket",
 			permissions: []influxdb.Permission{
 				write(influxdb.ScraperResourceType, 1),
+				readScraper,
 				write(influxdb.BucketsResourceType, 100),
 			},
 			wantErr: &errors.Error{
@@ -532,6 +595,7 @@ func TestScraperTargetStoreService_UpdateTarget_newBucket(t *testing.T) {
 			name: "authorized to write to the new bucket",
 			permissions: []influxdb.Permission{
 				write(influxdb.ScraperResourceType, 1),
+				readScraper,
 				write(influxdb.BucketsResourceType, 100),
 				write(influxdb.BucketsResourceType, 300),
 			},

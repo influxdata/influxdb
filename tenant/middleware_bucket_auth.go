@@ -96,13 +96,16 @@ func (s *AuthedBucketService) CreateBucket(ctx context.Context, b *influxdb.Buck
 	return s.s.CreateBucket(ctx, b)
 }
 
-// UpdateBucket checks to see if the authorizer on context has write access to the bucket provided.
+// UpdateBucket checks to see if the authorizer on context has read and write access to the bucket provided.
 func (s *AuthedBucketService) UpdateBucket(ctx context.Context, id platform.ID, upd influxdb.BucketUpdate) (*influxdb.Bucket, error) {
 	b, err := s.s.FindBucketByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if _, _, err := authorizer.AuthorizeWrite(ctx, influxdb.BucketsResourceType, id, b.OrgID); err != nil {
+		return nil, err
+	}
+	if _, _, err := authorizer.AuthorizeReadBucket(ctx, b.Type, id, b.OrgID); err != nil {
 		return nil, err
 	}
 	return s.s.UpdateBucket(ctx, id, upd)

@@ -358,6 +358,23 @@ func (s *Store) DeleteLabelMapping(ctx context.Context, tx kv.Tx, m *influxdb.La
 		return err
 	}
 
+	v, err := idx.Get(key)
+	if kv.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var existing influxdb.LabelMapping
+	if err := json.Unmarshal(v, &existing); err != nil {
+		return &errors.Error{
+			Err: err,
+		}
+	}
+	if existing.ResourceType != m.ResourceType {
+		return &errors.Error{Code: errors.ENotFound, Msg: "label mapping not found"}
+	}
+
 	if err := idx.Delete(key); err != nil {
 		return &errors.Error{
 			Err: err,
