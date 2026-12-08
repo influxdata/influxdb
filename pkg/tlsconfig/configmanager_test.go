@@ -28,6 +28,14 @@ const (
 	networkTimeout = 5 * time.Second
 )
 
+func mustReconfigure(t *testing.T, manager *TLSConfigManager, opts ...TLSConfigManagerOpt) {
+	t.Helper()
+	apply, err := manager.PrepareReconfigure(opts...)
+	require.NoError(t, err)
+	require.NotNil(t, apply)
+	require.NoError(t, apply())
+}
+
 func TestTLSConfigManager_ConsistentClonedConfigs(t *testing.T) {
 	ss := selfsigned.NewSelfSignedCert(t)
 
@@ -579,13 +587,7 @@ func TestTLSConfigManager_PrepareCertificateLoad(t *testing.T) {
 		defer th.CheckedClose(t, manager)()
 
 		// Should return a NOP callback even with invalid paths
-		callback, err := manager.PrepareReconfigure(
-			WithServerCertificate("/nonexistent/cert.pem", "/nonexistent/key.pem"))
-		require.NoError(t, err)
-		require.NotNil(t, callback)
-
-		// Executing the NOP callback should succeed
-		require.NoError(t, callback())
+		mustReconfigure(t, manager, WithServerCertificate("/nonexistent/cert.pem", "/nonexistent/key.pem"))
 	})
 
 	t.Run("useTLS true with valid paths returns callback", func(t *testing.T) {
@@ -599,13 +601,7 @@ func TestTLSConfigManager_PrepareCertificateLoad(t *testing.T) {
 		defer th.CheckedClose(t, manager)()
 
 		// Prepare loading the same cert (valid paths)
-		callback, err := manager.PrepareReconfigure(
-			WithServerCertificate(ss.CertPath, ss.KeyPath))
-		require.NoError(t, err)
-		require.NotNil(t, callback)
-
-		// Executing the callback should succeed
-		require.NoError(t, callback())
+		mustReconfigure(t, manager, WithServerCertificate(ss.CertPath, ss.KeyPath))
 	})
 
 	t.Run("useTLS true with invalid paths returns error", func(t *testing.T) {
@@ -638,10 +634,7 @@ func TestTLSConfigManager_PrepareCertificateLoad(t *testing.T) {
 		defer th.CheckedClose(t, manager)()
 
 		// Prepare and execute loading a different certificate
-		callback, err := manager.PrepareReconfigure(
-			WithServerCertificate(ss2.CertPath, ss2.KeyPath))
-		require.NoError(t, err)
-		require.NoError(t, callback())
+		mustReconfigure(t, manager, WithServerCertificate(ss2.CertPath, ss2.KeyPath))
 	})
 }
 
@@ -2211,9 +2204,7 @@ func TestTLSConfigManager_PrepareReconfigureUseTLS(t *testing.T) {
 		require.Equal(t, ss.CertPath, certPath)
 		require.Equal(t, ss.KeyPath, keyPath)
 
-		apply, err := manager.PrepareReconfigure(WithUseTLS(false))
-		require.NoError(t, err)
-		require.NoError(t, apply())
+		mustReconfigure(t, manager, WithUseTLS(false))
 
 		require.False(t, manager.UseTLS())
 		certPath, keyPath = loadedPaths(manager.serverCertLoader)
@@ -2230,9 +2221,7 @@ func TestTLSConfigManager_PrepareReconfigureUseTLS(t *testing.T) {
 		defer th.CheckedClose(t, manager)()
 		require.True(t, manager.UseTLS())
 
-		apply, err := manager.PrepareReconfigure(WithUseTLS(false))
-		require.NoError(t, err)
-		require.NoError(t, apply())
+		mustReconfigure(t, manager, WithUseTLS(false))
 
 		require.False(t, manager.UseTLS())
 		require.Nil(t, manager.TLSConfig())
@@ -2317,10 +2306,7 @@ func TestTLSConfigManager_ToggleUseTLS(t *testing.T) {
 		// Configure TLS for this cycle.
 		useTLS := cycle%2 == 0
 		t.Run(fmt.Sprintf("cycle %d, useTLS %t", cycle, useTLS), func(t *testing.T) {
-			apply, err := manager.PrepareReconfigure(WithUseTLS(useTLS))
-			require.NoError(t, err, "toggling TLS usage should succeed")
-			require.NotNil(t, apply, "apply should not be nil on success")
-			require.NoError(t, apply(), "unexpected error applying TLS configuration")
+			mustReconfigure(t, manager, WithUseTLS(useTLS))
 
 			// We can't use mustEchoRoundtrip for these tests because of the persistent echo server.
 			t.Run("direct dial", func(t *testing.T) {
@@ -2427,26 +2413,18 @@ func TestTLSConfigManager_LogsTLSToggle(t *testing.T) {
 		return msgs
 	}
 
-	reconfigure := func(opts ...TLSConfigManagerOpt) {
-		t.Helper()
-		apply, err := manager.PrepareReconfigure(opts...)
-		require.NoError(t, err)
-		require.NotNil(t, apply)
-		require.NoError(t, apply())
-	}
-
 	require.Empty(t, toggleMessages(), "construction is not a change")
 
-	reconfigure(WithUseTLS(false))
+	mustReconfigure(t, manager, WithUseTLS(false))
 	require.Equal(t, []toggleLog{disabledLog}, toggleMessages())
 
-	reconfigure(WithUseTLS(false))
+	mustReconfigure(t, manager, WithUseTLS(false))
 	require.Empty(t, toggleMessages(), "TLS was already off")
 
-	reconfigure(WithUseTLS(true))
+	mustReconfigure(t, manager, WithUseTLS(true))
 	require.Equal(t, []toggleLog{enabledLog}, toggleMessages())
 
-	reconfigure(WithUseTLS(true))
+	mustReconfigure(t, manager, WithUseTLS(true))
 	require.Empty(t, toggleMessages(), "TLS was already on")
 }
 
@@ -2476,14 +2454,6 @@ func TestTLSConfigManager_ListenerPinsConfigAtAccept(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(th.CheckedClose(t, listener))
 		return manager, listener
-	}
-
-	reconfigure := func(t *testing.T, manager *TLSConfigManager, opts ...TLSConfigManagerOpt) {
-		t.Helper()
-		apply, err := manager.PrepareReconfigure(opts...)
-		require.NoError(t, err)
-		require.NotNil(t, apply)
-		require.NoError(t, apply())
 	}
 
 	// tcpConnectPair dials listener and accepts the connection, returning both
@@ -2542,7 +2512,7 @@ func TestTLSConfigManager_ListenerPinsConfigAtAccept(t *testing.T) {
 			WithServerCertificate(ssA.CertPath, ssA.KeyPath))
 
 		client, server := tcpConnectPair(t, listener)
-		reconfigure(t, manager, WithUseTLS(false))
+		mustReconfigure(t, manager, WithUseTLS(false))
 		require.False(t, manager.UseTLS())
 
 		// The handshake runs after TLS was turned off, with the configuration
@@ -2559,7 +2529,7 @@ func TestTLSConfigManager_ListenerPinsConfigAtAccept(t *testing.T) {
 			WithServerCertificate(ssA.CertPath, ssA.KeyPath))
 
 		client, server := tcpConnectPair(t, listener)
-		reconfigure(t, manager, WithUseTLS(true))
+		mustReconfigure(t, manager, WithUseTLS(true))
 		require.True(t, manager.UseTLS())
 
 		require.Empty(t, roundTrip(t, client, server, false))
@@ -2574,7 +2544,7 @@ func TestTLSConfigManager_ListenerPinsConfigAtAccept(t *testing.T) {
 			WithServerCertificate(ssA.CertPath, ssA.KeyPath))
 
 		client, server := tcpConnectPair(t, listener)
-		reconfigure(t, manager, WithServerCertificate(ssB.CertPath, ssB.KeyPath))
+		mustReconfigure(t, manager, WithServerCertificate(ssB.CertPath, ssB.KeyPath))
 
 		require.Equal(t, serialA, roundTrip(t, client, server, true),
 			"handshake should use the certificate active at Accept")
@@ -2723,9 +2693,7 @@ func TestTLSConfigManager_DialContext(t *testing.T) {
 
 		// Reconfiguring is enough: the next dial resolves the new roots without
 		// the caller rebuilding anything.
-		apply, err := manager.PrepareReconfigure(WithRootCA(&CAConfig{Paths: []string{ss.CACertPath}}))
-		require.NoError(t, err)
-		require.NoError(t, apply())
+		mustReconfigure(t, manager, WithRootCA(&CAConfig{Paths: []string{ss.CACertPath}}))
 
 		mustEchoRoundtrip(t, listener, func(network, addr string) (net.Conn, error) {
 			return manager.DialContext(context.Background(), network, addr)
@@ -3377,9 +3345,7 @@ func TestTLSConfigManager_TLSConfigFreezesCertificates(t *testing.T) {
 		frozen := manager.TLSConfig()
 		require.NotNil(t, frozen)
 
-		apply, err := manager.PrepareReconfigure(WithServerCertificate(ss2.CertPath, ss2.KeyPath))
-		require.NoError(t, err)
-		require.NoError(t, apply())
+		mustReconfigure(t, manager, WithServerCertificate(ss2.CertPath, ss2.KeyPath))
 
 		cert, err := frozen.GetCertificate(&tls.ClientHelloInfo{})
 		require.NoError(t, err)
@@ -3405,9 +3371,7 @@ func TestTLSConfigManager_TLSConfigFreezesCertificates(t *testing.T) {
 		frozen := manager.TLSConfig()
 		require.NotNil(t, frozen)
 
-		apply, err := manager.PrepareReconfigure(WithUseTLS(false))
-		require.NoError(t, err)
-		require.NoError(t, apply())
+		mustReconfigure(t, manager, WithUseTLS(false))
 		require.Nil(t, manager.TLSConfig())
 		require.Nil(t, manager.clientCertLoader.LoadedCertificate().Certificate, "disabling TLS should clear the loader")
 
@@ -3502,9 +3466,8 @@ func TestTLSConfigManager_TLSConfigFreezesCertificates(t *testing.T) {
 		defer th.CheckedClose(t, conn)()
 		require.False(t, conn.ConnectionState().HandshakeComplete, "the handshake should wait for the first write")
 
-		apply, err := clientManager.PrepareReconfigure(WithUseTLS(false))
-		require.NoError(t, err)
-		require.NoError(t, apply())
+		mustReconfigure(t, clientManager, WithUseTLS(false))
+
 		require.Nil(t, clientManager.TLSConfig())
 		require.Nil(t, clientManager.clientCertLoader.LoadedCertificate().Certificate, "disabling TLS should clear the loader")
 
@@ -3642,9 +3605,7 @@ func TestTLSConfigManager_TLSConfigConsistentDuringReload(t *testing.T) {
 
 	const reloads = 100
 	for i := 1; i <= reloads; i++ {
-		apply, err := manager.PrepareReconfigure(opts(generations[i%len(generations)])...)
-		require.NoError(t, err)
-		require.NoError(t, apply())
+		mustReconfigure(t, manager, opts(generations[i%len(generations)])...)
 	}
 	stopReader()
 	require.NoError(t, <-readerDone)
