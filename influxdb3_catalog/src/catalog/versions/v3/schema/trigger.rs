@@ -303,6 +303,12 @@ impl TriggerSpecificationDefinition {
                         context: Some("couldn't parse to duration".to_string()),
                     });
                 };
+                if duration < Duration::from_millis(1) {
+                    return Err(CatalogError::TriggerSpecificationParseError {
+                        trigger_spec: spec_str.to_string(),
+                        context: Some("every schedules must be at least 1 millisecond".to_string()),
+                    });
+                }
                 if duration > parse_duration("1 year").unwrap() {
                     return Err(CatalogError::TriggerSpecificationParseError {
                         trigger_spec: spec_str.to_string(),
@@ -370,5 +376,23 @@ impl FromStr for TriggerSpecificationDefinition {
 impl std::fmt::Display for TriggerSpecificationDefinition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.string_rep())
+    }
+}
+
+#[cfg(test)]
+mod interval_tests {
+    use super::*;
+
+    #[test]
+    fn every_requires_at_least_one_millisecond() {
+        for spec in ["every:0s", "every:500us", "every:999us"] {
+            assert!(TriggerSpecificationDefinition::from_string_rep(spec).is_err(), "{spec}");
+        }
+        assert_eq!(
+            TriggerSpecificationDefinition::from_string_rep("every:1ms").unwrap(),
+            TriggerSpecificationDefinition::Every {
+                duration: Duration::from_millis(1),
+            }
+        );
     }
 }
