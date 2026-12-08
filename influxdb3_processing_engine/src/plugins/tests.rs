@@ -846,3 +846,14 @@ async fn test_multifile_plugin_missing_dependency_does_not_rerun_top_level() {
         runs.len()
     );
 }
+
+#[test]
+fn schedule_runner_rejects_submillisecond_interval() {
+    let time_provider: Arc<dyn TimeProvider> = Arc::new(MockProvider::new(Time::from_timestamp_nanos(1)));
+    for duration in [Duration::ZERO, Duration::from_micros(500), Duration::from_micros(999)] {
+        let trigger = TriggerSpecificationDefinition::Every { duration };
+        assert!(ScheduleTriggerRunner::try_new(&trigger, Arc::clone(&time_provider)).is_err());
+    }
+    let trigger = TriggerSpecificationDefinition::Every { duration: Duration::from_millis(1) };
+    assert!(ScheduleTriggerRunner::try_new(&trigger, time_provider).is_ok());
+}
