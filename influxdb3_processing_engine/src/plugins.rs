@@ -180,6 +180,9 @@ impl ScheduleTriggerRunner {
                 Ok(Self::new_cron(schedule, time_provider))
             }
             TriggerSpecificationDefinition::Every { duration } => {
+                if *duration < std::time::Duration::from_millis(1) {
+                    return Err(anyhow!("schedule duration must be at least 1 millisecond").into());
+                }
                 // check that duration isn't longer than a year, so we avoid overflows.
                 if *duration > parse_duration("1 year").unwrap() {
                     return Err(anyhow!("schedule duration cannot be greater than 1 year").into());
