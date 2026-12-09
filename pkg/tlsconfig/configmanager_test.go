@@ -1023,6 +1023,10 @@ func mustEchoRoundtrip(t *testing.T, listener net.Listener, dial func(network st
 	conn, err := dial(network, addr)
 	require.NoErrorf(t, err, "error dialing echo server (%q, %q)", network, addr)
 	require.NotNil(t, conn, "dial function returned nil net.Conn on success")
+	if _, ok := conn.(*tls.Conn); ok {
+		// Check before writing, since a write would trigger the handshake.
+		requireHandshakeComplete(t, conn)
+	}
 	// mustEchoClient will handle closing conn.
 	mustEchoClient(t, conn, testData)
 	mustWaitForErrorChannel(t, serverDone, networkTimeout)
