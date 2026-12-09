@@ -137,14 +137,14 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 ahash = "0.8"
 anyhow = "1.0"
-arrow = { version = "57.3.0", features = ["prettyprint", "chrono-tz"] }
-arrow-array = "57.3.0"
-arrow-buffer = { version = "57.3.0" }
-arrow-csv = "57.3.0"
-arrow-flight = { version = "57.3.0", features = ["flight-sql-experimental"] }
-arrow-ipc = { version = "57.3.0" }
-arrow-json = "57.3.0"
-arrow-schema = { version = "57.3.0" }
+arrow = { version = "57.3.3", features = ["prettyprint", "chrono-tz"] }
+arrow-array = "57.3.3"
+arrow-buffer = { version = "57.3.3" }
+arrow-csv = "57.3.3"
+arrow-flight = { version = "57.3.3", features = ["flight-sql-experimental"] }
+arrow-ipc = { version = "57.3.3" }
+arrow-json = "57.3.3"
+arrow-schema = { version = "57.3.3" }
 assert_cmd = "2.1.1"
 async-trait = "0.1"
 backon = { version = "1.5.0", features = ["tokio"] }
@@ -195,7 +195,7 @@ num_cpus = "1.16.0"
 object_store = { version = "0.12.4", features = ["aws", "azure", "gcp"] }
 parking_lot = { version = "0.12.1", features = ["serde"] }
 paste = "1.0.15"
-parquet = { version = "57.3.0", features = ["object_store"] }
+parquet = { version = "57.3.3", features = ["object_store"] }
 pbjson = "0.9"
 pbjson-build = "0.9"
 pbjson-types = "0.9"
@@ -231,7 +231,7 @@ tempfile = "3.14.0"
 test-log = { version = "0.2.16", features = ["trace"] }
 thiserror = "1.0"
 tokio = { version = "1.52.2", features = ["full", "test-util"] }
-tokio-rustls = { version = "0.25", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7.13", features = ["rt"] }
 tonic = { version = "0.14", features = ["tls-native-roots"] }
 tonic-prost = "0.14"
