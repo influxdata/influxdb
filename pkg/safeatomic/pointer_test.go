@@ -1,4 +1,4 @@
-package atomicvalue_test
+package safeatomic_test
 
 import (
 	"errors"
@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/influxdata/influxdb/pkg/atomicvalue"
+	"github.com/influxdata/influxdb/pkg/safeatomic"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,16 +26,16 @@ func incrementCount(cur config) (config, error) {
 	return cur, nil
 }
 
-func TestValue_Zero(t *testing.T) {
-	var v atomicvalue.Value[config]
+func TestPointer_Zero(t *testing.T) {
+	var p safeatomic.Pointer[config]
 
-	require.False(t, v.IsSet())
+	require.False(t, p.IsSet())
 
-	got := v.Load()
+	got := p.Load()
 	require.NotNil(t, got)
 	require.Equal(t, config{}, *got)
 
-	got, gen := v.LoadWithGeneration()
+	got, gen := p.LoadWithGeneration()
 	require.NotNil(t, got)
 	require.Equal(t, config{}, *got)
 	require.Equal(t, uint64(0), gen)
@@ -43,106 +43,106 @@ func TestValue_Zero(t *testing.T) {
 	// The zero T handed out is not shared: changing it must not leak into
 	// later loads.
 	got.Name = "modified"
-	require.Equal(t, config{}, *v.Load())
-	require.False(t, v.IsSet(), "Load must not set the Value")
+	require.Equal(t, config{}, *p.Load())
+	require.False(t, p.IsSet(), "Load must not set the Pointer")
 }
 
-func TestValue_Init(t *testing.T) {
-	t.Run("zero T sets the Value", func(t *testing.T) {
-		var v atomicvalue.Value[config]
-		require.True(t, v.Init(config{}))
+func TestPointer_Init(t *testing.T) {
+	t.Run("zero T sets the Pointer", func(t *testing.T) {
+		var p safeatomic.Pointer[config]
+		require.True(t, p.Init(config{}))
 
-		require.True(t, v.IsSet())
-		got, gen := v.LoadWithGeneration()
+		require.True(t, p.IsSet())
+		got, gen := p.LoadWithGeneration()
 		require.Equal(t, config{}, *got)
 		require.Equal(t, uint64(1), gen)
 	})
 
 	t.Run("stores a copy", func(t *testing.T) {
-		var v atomicvalue.Value[config]
+		var p safeatomic.Pointer[config]
 		c := config{Name: "a", Count: 1}
-		require.True(t, v.Init(c))
+		require.True(t, p.Init(c))
 
 		c.Name = "b"
-		require.Equal(t, config{Name: "a", Count: 1}, *v.Load())
+		require.Equal(t, config{Name: "a", Count: 1}, *p.Load())
 	})
 
-	t.Run("set Value is unchanged", func(t *testing.T) {
-		var v atomicvalue.Value[config]
-		require.True(t, v.Init(config{Name: "first"}))
-		require.NoError(t, v.Update(incrementCount))
+	t.Run("set Pointer is unchanged", func(t *testing.T) {
+		var p safeatomic.Pointer[config]
+		require.True(t, p.Init(config{Name: "first"}))
+		require.NoError(t, p.Update(incrementCount))
 
-		require.False(t, v.Init(config{Name: "second"}))
+		require.False(t, p.Init(config{Name: "second"}))
 
-		got, gen := v.LoadWithGeneration()
+		got, gen := p.LoadWithGeneration()
 		require.Equal(t, config{Name: "first", Count: 1}, *got)
 		require.Equal(t, uint64(2), gen)
 	})
 }
 
-func TestValue_Update(t *testing.T) {
-	t.Run("unset Value", func(t *testing.T) {
-		var v atomicvalue.Value[config]
-		err := v.Update(func(cur config) (config, error) {
-			require.Fail(t, "f must not be called on an unset Value")
+func TestPointer_Update(t *testing.T) {
+	t.Run("unset Pointer", func(t *testing.T) {
+		var p safeatomic.Pointer[config]
+		err := p.Update(func(cur config) (config, error) {
+			require.Fail(t, "f must not be called on an unset Pointer")
 			return cur, nil
 		})
-		require.ErrorIs(t, err, atomicvalue.ErrNotSet)
-		require.False(t, v.IsSet())
+		require.ErrorIs(t, err, safeatomic.ErrNotSet)
+		require.False(t, p.IsSet())
 	})
 
 	t.Run("applies f to the current value", func(t *testing.T) {
-		var v atomicvalue.Value[config]
-		require.True(t, v.Init(config{Name: "a", Count: 1}))
+		var p safeatomic.Pointer[config]
+		require.True(t, p.Init(config{Name: "a", Count: 1}))
 
 		for i := uint64(2); i <= 4; i++ {
-			require.NoError(t, v.Update(incrementCount))
+			require.NoError(t, p.Update(incrementCount))
 
-			got, gen := v.LoadWithGeneration()
+			got, gen := p.LoadWithGeneration()
 			require.Equal(t, config{Name: "a", Count: i}, *got)
 			require.Equal(t, i, gen)
 		}
 	})
 
 	t.Run("f gets a copy", func(t *testing.T) {
-		var v atomicvalue.Value[config]
-		require.True(t, v.Init(config{Name: "a"}))
+		var p safeatomic.Pointer[config]
+		require.True(t, p.Init(config{Name: "a"}))
 
-		err := v.Update(func(cur config) (config, error) {
+		err := p.Update(func(cur config) (config, error) {
 			cur.Name = "b"
-			require.Equal(t, config{Name: "a"}, *v.Load(), "changing f's argument must not change the Value")
+			require.Equal(t, config{Name: "a"}, *p.Load(), "changing f's argument must not change the Pointer")
 			return cur, nil
 		})
 		require.NoError(t, err)
-		require.Equal(t, config{Name: "b"}, *v.Load())
+		require.Equal(t, config{Name: "b"}, *p.Load())
 	})
 
 	t.Run("f returns an error", func(t *testing.T) {
-		var v atomicvalue.Value[config]
-		require.True(t, v.Init(config{Name: "a"}))
+		var p safeatomic.Pointer[config]
+		require.True(t, p.Init(config{Name: "a"}))
 
-		err := v.Update(func(cur config) (config, error) {
+		err := p.Update(func(cur config) (config, error) {
 			cur.Name = "b"
 			return cur, errRefused
 		})
 		require.ErrorIs(t, err, errRefused)
 
-		got, gen := v.LoadWithGeneration()
+		got, gen := p.LoadWithGeneration()
 		require.Equal(t, config{Name: "a"}, *got)
 		require.Equal(t, uint64(1), gen)
 	})
 }
 
-func TestValue_CompareAndSwap(t *testing.T) {
+func TestPointer_CompareAndSwap(t *testing.T) {
 	initial := config{Name: "initial"}
 	replacement := config{Name: "replacement"}
 
 	tests := []struct {
 		name string
-		// set is whether Init sets the Value before CompareAndSwap.
+		// set is whether Init sets the Pointer before CompareAndSwap.
 		set bool
-		// updates is how many times the Value is updated after Init, so a set
-		// Value is at generation updates+1.
+		// updates is how many times the Pointer is updated after Init, so a set
+		// Pointer is at generation updates+1.
 		updates int
 		gen     uint64
 		swapped bool
@@ -150,25 +150,25 @@ func TestValue_CompareAndSwap(t *testing.T) {
 		{name: "current generation", set: true, updates: 1, gen: 2, swapped: true},
 		{name: "outdated generation", set: true, updates: 1, gen: 1, swapped: false},
 		{name: "future generation", set: true, updates: 1, gen: 3, swapped: false},
-		{name: "set Value, generation 0", set: true, gen: 0, swapped: false},
-		{name: "unset Value, generation 0", set: false, gen: 0, swapped: false},
-		{name: "unset Value, generation 1", set: false, gen: 1, swapped: false},
+		{name: "set Pointer, generation 0", set: true, gen: 0, swapped: false},
+		{name: "unset Pointer, generation 0", set: false, gen: 0, swapped: false},
+		{name: "unset Pointer, generation 1", set: false, gen: 1, swapped: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var v atomicvalue.Value[config]
+			var p safeatomic.Pointer[config]
 			if tt.set {
-				require.True(t, v.Init(initial))
+				require.True(t, p.Init(initial))
 			}
 			for range tt.updates {
-				require.NoError(t, v.Update(incrementCount))
+				require.NoError(t, p.Update(incrementCount))
 			}
-			before, beforeGen := v.LoadWithGeneration()
+			before, beforeGen := p.LoadWithGeneration()
 
-			require.Equal(t, tt.swapped, v.CompareAndSwap(tt.gen, replacement))
+			require.Equal(t, tt.swapped, p.CompareAndSwap(tt.gen, replacement))
 
-			got, gen := v.LoadWithGeneration()
+			got, gen := p.LoadWithGeneration()
 			if tt.swapped {
 				require.Equal(t, replacement, *got)
 				require.Equal(t, tt.gen+1, gen)
@@ -176,34 +176,34 @@ func TestValue_CompareAndSwap(t *testing.T) {
 				require.Equal(t, *before, *got)
 				require.Equal(t, beforeGen, gen)
 			}
-			require.Equal(t, tt.set, v.IsSet())
+			require.Equal(t, tt.set, p.IsSet())
 		})
 	}
 
 	t.Run("stores a copy", func(t *testing.T) {
-		var v atomicvalue.Value[config]
-		require.True(t, v.Init(initial))
+		var p safeatomic.Pointer[config]
+		require.True(t, p.Init(initial))
 
 		c := replacement
-		require.True(t, v.CompareAndSwap(1, c))
+		require.True(t, p.CompareAndSwap(1, c))
 		c.Name = "modified"
-		require.Equal(t, replacement, *v.Load())
+		require.Equal(t, replacement, *p.Load())
 	})
 }
 
-// TestValue_ConcurrentInit checks that exactly one of many concurrent Inits
-// sets the Value.
-func TestValue_ConcurrentInit(t *testing.T) {
+// TestPointer_ConcurrentInit checks that exactly one of many concurrent Inits
+// sets the Pointer.
+func TestPointer_ConcurrentInit(t *testing.T) {
 	const initializers = 16
 
-	var v atomicvalue.Value[config]
+	var p safeatomic.Pointer[config]
 	var wins atomic.Int64
 	var winner atomic.Uint64
 
 	var wg sync.WaitGroup
 	for i := range initializers {
 		wg.Go(func() {
-			if v.Init(config{Count: uint64(i)}) {
+			if p.Init(config{Count: uint64(i)}) {
 				wins.Add(1)
 				winner.Store(uint64(i))
 			}
@@ -212,21 +212,21 @@ func TestValue_ConcurrentInit(t *testing.T) {
 	wg.Wait()
 
 	require.Equal(t, int64(1), wins.Load())
-	got, gen := v.LoadWithGeneration()
+	got, gen := p.LoadWithGeneration()
 	require.Equal(t, config{Count: winner.Load()}, *got)
 	require.Equal(t, uint64(1), gen)
 }
 
-// TestValue_ConcurrentUpdate updates two different fields from two groups of
+// TestPointer_ConcurrentUpdate updates two different fields from two groups of
 // goroutines. No update to either field may be lost to an update of the other.
-func TestValue_ConcurrentUpdate(t *testing.T) {
+func TestPointer_ConcurrentUpdate(t *testing.T) {
 	const (
 		writers = 4
 		updates = 1000
 	)
 
-	var v atomicvalue.Value[config]
-	require.True(t, v.Init(config{}))
+	var p safeatomic.Pointer[config]
+	require.True(t, p.Init(config{}))
 
 	incrementOther := func(cur config) (config, error) {
 		cur.Other++
@@ -237,14 +237,14 @@ func TestValue_ConcurrentUpdate(t *testing.T) {
 	for range writers {
 		wg.Go(func() {
 			for range updates {
-				if !assert.NoError(t, v.Update(incrementCount)) {
+				if !assert.NoError(t, p.Update(incrementCount)) {
 					return
 				}
 			}
 		})
 		wg.Go(func() {
 			for range updates {
-				if !assert.NoError(t, v.Update(incrementOther)) {
+				if !assert.NoError(t, p.Update(incrementOther)) {
 					return
 				}
 			}
@@ -252,26 +252,26 @@ func TestValue_ConcurrentUpdate(t *testing.T) {
 	}
 	wg.Wait()
 
-	got, gen := v.LoadWithGeneration()
+	got, gen := p.LoadWithGeneration()
 	require.Equal(t, config{Count: writers * updates, Other: writers * updates}, *got)
 	require.Equal(t, uint64(2*writers*updates+1), gen)
 }
 
-// TestValue_ConcurrentCompareAndSwap increments a counter with
+// TestPointer_ConcurrentCompareAndSwap increments a counter with
 // LoadWithGeneration and CompareAndSwap loops in many goroutines while others
 // read. No increment may be lost, and every read must see a T together with
 // its own generation.
-func TestValue_ConcurrentCompareAndSwap(t *testing.T) {
+func TestPointer_ConcurrentCompareAndSwap(t *testing.T) {
 	const (
 		writers    = 8
 		increments = 1000
 		readers    = 4
 	)
 
-	var v atomicvalue.Value[config]
+	var p safeatomic.Pointer[config]
 	// Count tracks the generation: the write that makes generation g writes
 	// Count g, so a reader can check that it saw a matching pair.
-	require.True(t, v.Init(config{Count: 1}))
+	require.True(t, p.Init(config{Count: 1}))
 
 	var readersWG, writersWG sync.WaitGroup
 	done := make(chan struct{})
@@ -284,7 +284,7 @@ func TestValue_ConcurrentCompareAndSwap(t *testing.T) {
 					return
 				default:
 				}
-				got, gen := v.LoadWithGeneration()
+				got, gen := p.LoadWithGeneration()
 				if !assert.Equal(t, gen, got.Count, "T and generation from different writes") {
 					return
 				}
@@ -296,8 +296,8 @@ func TestValue_ConcurrentCompareAndSwap(t *testing.T) {
 		writersWG.Go(func() {
 			for range increments {
 				for {
-					cur, gen := v.LoadWithGeneration()
-					if v.CompareAndSwap(gen, config{Count: cur.Count + 1}) {
+					cur, gen := p.LoadWithGeneration()
+					if p.CompareAndSwap(gen, config{Count: cur.Count + 1}) {
 						break
 					}
 				}
@@ -309,7 +309,7 @@ func TestValue_ConcurrentCompareAndSwap(t *testing.T) {
 	close(done)
 	readersWG.Wait()
 
-	got, gen := v.LoadWithGeneration()
+	got, gen := p.LoadWithGeneration()
 	require.Equal(t, uint64(writers*increments+1), got.Count)
 	require.Equal(t, uint64(writers*increments+1), gen)
 }

@@ -1,10 +1,10 @@
-package atomicvalue_test
+package safeatomic_test
 
 import (
 	"fmt"
 	"sync"
 
-	"github.com/influxdata/influxdb/pkg/atomicvalue"
+	"github.com/influxdata/influxdb/pkg/safeatomic"
 )
 
 type settings struct {
@@ -12,9 +12,9 @@ type settings struct {
 	Verbose bool
 }
 
-// server keeps settings in step with listener, state outside the Value.
+// server keeps settings in step with listener, state outside the Pointer.
 type server struct {
-	settings atomicvalue.Value[settings]
+	settings safeatomic.Pointer[settings]
 
 	// mu is held by writers of settings and listener.
 	mu sync.Mutex
@@ -30,7 +30,7 @@ func newServer(initial settings) *server {
 }
 
 // setAddr updates listener and settings together. The mutex keeps them in
-// step; Update alone guards only the Value. The update that can fail goes
+// step; Update alone guards only the Pointer. The update that can fail goes
 // first, so a failure changes neither.
 func (s *server) setAddr(addr string) error {
 	s.mu.Lock()
@@ -47,13 +47,13 @@ func (s *server) setAddr(addr string) error {
 	return nil
 }
 
-// Addr reads only the Value, so it needs no lock.
+// Addr reads only the Pointer, so it needs no lock.
 func (s *server) Addr() string {
 	return s.settings.Load().Addr
 }
 
-// A Value kept in step with other state: writers hold a mutex across both
-// updates and use Update for the Value, while readers of the Value alone need
+// A Pointer kept in step with other state: writers hold a mutex across both
+// updates and use Update for the Pointer, while readers of the Pointer alone need
 // no lock.
 func Example_coordinatedWriters() {
 	s := newServer(settings{Addr: ":8086", Verbose: true})

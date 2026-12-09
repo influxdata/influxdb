@@ -1,24 +1,24 @@
-package atomicvalue_test
+package safeatomic_test
 
 import (
 	"fmt"
 	"sync"
 
-	"github.com/influxdata/influxdb/pkg/atomicvalue"
+	"github.com/influxdata/influxdb/pkg/safeatomic"
 )
 
 // A write that depends on the current value uses Update, so concurrent
 // writes are retried rather than lost.
-func ExampleValue_Update() {
+func ExamplePointer_Update() {
 	type stats struct{ Requests int }
 
-	var v atomicvalue.Value[stats]
-	v.Init(stats{})
+	var p safeatomic.Pointer[stats]
+	p.Init(stats{})
 
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
-			err := v.Update(func(cur stats) (stats, error) {
+			err := p.Update(func(cur stats) (stats, error) {
 				cur.Requests++
 				return cur, nil
 			})
@@ -29,6 +29,6 @@ func ExampleValue_Update() {
 	}
 	wg.Wait()
 
-	fmt.Println(v.Load().Requests)
+	fmt.Println(p.Load().Requests)
 	// Output: 10
 }

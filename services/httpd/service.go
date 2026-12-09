@@ -17,7 +17,7 @@ import (
 
 	"github.com/influxdata/influxdb/models"
 	"github.com/influxdata/influxdb/monitor/diagnostics"
-	"github.com/influxdata/influxdb/pkg/atomicvalue"
+	"github.com/influxdata/influxdb/pkg/safeatomic"
 	"github.com/influxdata/influxdb/pkg/tlsconfig"
 	"go.uber.org/zap"
 )
@@ -91,7 +91,7 @@ type Service struct {
 	// tlsSettings are the TLS manager's active settings. Open sets them, and a
 	// reload updates them while holding mu. Diagnostics reads them without a
 	// lock.
-	tlsSettings atomicvalue.Value[tlsconfig.Settings]
+	tlsSettings safeatomic.Pointer[tlsconfig.Settings]
 
 	// mu protects the fields that follow.
 	mu sync.RWMutex
