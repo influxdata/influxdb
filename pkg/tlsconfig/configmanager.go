@@ -134,6 +134,9 @@ type TLSConfigManager struct {
 
 	// tlsConfig is the tls.Config object returned when needed.
 	tlsConfig *tls.Config
+
+	// certs are the certificates tlsConfig presents.
+	certs activeCertificates
 }
 
 // CAConfig configures a CA certificate pool: the PEM files to trust and whether
@@ -755,7 +758,7 @@ func (cm *TLSConfigManager) prepareConfigure(c *tlsConfigManagerConfig) (func() 
 	if !c.useTLS {
 		return func() error {
 			// Stop serving TLS before discarding the certificates.
-			cm.setActiveConfig(c, nil)
+			cm.setActiveConfig(c, nil, activeCertificates{})
 
 			if cm.clientCertLoader != nil {
 				cm.clientCertLoader.Clear()
@@ -867,24 +870,29 @@ func (cm *TLSConfigManager) prepareConfigure(c *tlsConfigManagerConfig) (func() 
 			}
 		}
 
-		cm.setActiveConfig(c, tlsConfig)
+		cm.setActiveConfig(c, tlsConfig, activeCertificates{
+			server: serverCert,
+			client: clientCert,
+		})
 
 		return nil
 	}, nil
 
 }
 
-// setActiveConfig makes c and tlsConfig the active configuration of cm. A nil
-// tlsConfig means TLS is not used. It logs when a reconfiguration turns TLS on
-// or off. Turning TLS off is logged as a warning, since a configuration
-// mistake that does it would otherwise go unnoticed.
-func (cm *TLSConfigManager) setActiveConfig(c *tlsConfigManagerConfig, tlsConfig *tls.Config) {
+// setActiveConfig makes c, tlsConfig, and the certificates tlsConfig presents
+// the active configuration of cm. A nil tlsConfig means TLS is not used. It
+// logs when a reconfiguration turns TLS on or off. Turning TLS off is logged
+// as a warning, since a configuration mistake that does it would otherwise go
+// unnoticed.
+func (cm *TLSConfigManager) setActiveConfig(c *tlsConfigManagerConfig, tlsConfig *tls.Config, certs activeCertificates) {
 	cm.mu.Lock()
 	// The first configuration comes from the constructor and is not a change.
 	initial := cm.config == nil
 	wasTLS := cm.tlsConfig != nil
 	cm.config = c
 	cm.tlsConfig = tlsConfig
+	cm.certs = certs
 	cm.mu.Unlock()
 
 	if nowTLS := tlsConfig != nil; !initial && nowTLS != wasTLS {
@@ -1094,7 +1102,7 @@ func (ml *managedListener) Accept() (net.Conn, error) {
 		return conn, err
 	}
 	if tlsConfig := ml.manager.TLSConfig(); tlsConfig != nil {
-		// We can't clone commonTLSConfig and stick tlsConfig in its GetConfigForClient
+		// We can't clone listenerTLSConfig and stick tlsConfig in its GetConfigForClient
 		// method because that will cause session resumption to break because it's not
 		// a common tls.Config across connections. We must use a configuredConn to
 		// bundle the connection with its TLS config.

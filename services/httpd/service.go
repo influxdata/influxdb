@@ -58,16 +58,16 @@ const (
 	StatAnonymousUser = "(anonymous)"
 )
 
-// ErrNoConfig is returned by Open when the Service has no configuration,
-// which means it was not created by NewService.
-var ErrNoConfig = errors.New("httpd: service has no configuration; create it with NewService")
-
 // Service manages the listener and handler for an HTTP endpoint.
 type Service struct {
-	// Fields above mu are not protected by mu and should be read-only after being
-	// set in NewService.
+	// Fields above mu are not protected by mu and, except for tlsSettings, should
+	// be read-only after being set in NewService.
 
 	certMonitor *tlsconfig.TLSCertMonitor
+
+	// conf is the configuration the service was created with. A reload changes
+	// only the TLS manager, never conf.
+	conf Config
 
 	addr string
 
@@ -88,14 +88,10 @@ type Service struct {
 
 	Logger *zap.Logger
 
-	// conf is the configuration the service is running with. Open builds the
-	// TLS manager from it. A successful reload stores a copy with its TLS
-	// settings replaced (see Config.withTLSSettingsFrom). Other settings don't
-	// reload and keep the values the service was created with.
-	//
-	// Writers hold mu so that conf stays in step with tlsManager. Readers
-	// don't need mu. NewService sets conf, and Open fails without it.
-	conf atomicvalue.Value[Config]
+	// tlsSettings are the TLS manager's active settings. Open sets them, and a
+	// reload updates them while holding mu. Diagnostics reads them without a
+	// lock.
+	tlsSettings atomicvalue.Value[tlsconfig.Settings]
 
 	// mu protects the fields that follow.
 	mu sync.RWMutex
@@ -123,6 +119,7 @@ func NewService(c Config, certMonitor *tlsconfig.TLSCertMonitor) *Service {
 
 	s := &Service{
 		certMonitor:    certMonitor,
+		conf:           c,
 		addr:           c.BindAddress,
 		limit:          c.MaxConnectionLimit,
 		err:            make(chan error, 2), // There could be two serve calls that fail.
@@ -135,7 +132,6 @@ func NewService(c Config, certMonitor *tlsconfig.TLSCertMonitor) *Service {
 		},
 		Logger: zap.NewNop(),
 	}
-	s.conf.Init(c)
 	s.closeFunc = sync.OnceValue(s.doClose)
 	if c.UnixSocketGroup != nil {
 		s.unixSocketGroup = int(*c.UnixSocketGroup)
@@ -149,11 +145,6 @@ func (s *Service) Open() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Check first: without NewService, Logger and Handler are nil too.
-	if !s.conf.IsSet() {
-		return ErrNoConfig
-	}
-
 	s.Logger.Info("Starting HTTP service", zap.Bool("authentication", s.Handler.Config.AuthEnabled))
 
 	if s.closed {
@@ -163,16 +154,16 @@ func (s *Service) Open() error {
 	s.Handler.Open()
 
 	// Open listener.
-	conf := s.conf.Load()
 	tm, err := tlsconfig.NewServerTLSConfigManager(
 		s.certMonitor,
 		append(
-			conf.TLSManagerOpts(),
+			s.conf.TLSManagerOpts(),
 			tlsconfig.WithLogger(s.Logger))...)
 	if err != nil {
 		return fmt.Errorf("httpd: error creating TLS manager: %w", err)
 	}
 	s.tlsManager = tm
+	s.tlsSettings.Init(tm.Settings())
 
 	if ln, err := s.tlsManager.Listen("tcp", s.addr); err != nil {
 		return fmt.Errorf("httpd: error creating listener: %w", err)
@@ -181,7 +172,7 @@ func (s *Service) Open() error {
 	}
 	s.Logger.Info("Listening on HTTP",
 		zap.Stringer("addr", s.ln.Addr()),
-		zap.Bool("https", conf.HTTPSEnabled))
+		zap.Bool("https", s.tlsSettings.Load().UseTLS))
 
 	// Open unix socket listener.
 	if s.unixSocket {
@@ -328,8 +319,9 @@ func (s *Service) PrepareReloadConfig(c Config) (func() error, error) {
 		}
 
 		// Record the TLS settings now in effect.
-		err := s.conf.Update(func(cur Config) (Config, error) {
-			return cur.withTLSSettingsFrom(c), nil
+		st := s.tlsManager.Settings()
+		err := s.tlsSettings.Update(func(tlsconfig.Settings) (tlsconfig.Settings, error) {
+			return st, nil
 		})
 		if err != nil {
 			return fmt.Errorf("httpd: error recording reloaded TLS settings: %w", err)
@@ -339,10 +331,39 @@ func (s *Service) PrepareReloadConfig(c Config) (func() error, error) {
 }
 
 // Diagnostics returns the diagnostics of the configuration the service is
-// running with, including TLS settings changed by a reload. It takes no lock,
-// so it never waits on Open or Close.
+// running with. Once Open has created the TLS manager, the TLS settings come
+// from it, including any reload. It takes no lock, so it never waits on Open,
+// Close, or a reload.
 func (s *Service) Diagnostics() (*diagnostics.Diagnostics, error) {
-	return s.conf.Load().Diagnostics()
+	if !s.conf.Enabled || !s.tlsSettings.IsSet() {
+		return s.conf.Diagnostics()
+	}
+	m := s.conf.diagnosticsMap()
+	setTLSDiagnostics(m, *s.tlsSettings.Load())
+	return diagnostics.RowFromMap(m), nil
+}
+
+// setTLSDiagnostics sets the TLS keys of the diagnostics m from st. Keys that
+// describe TLS in use are empty when TLS is off.
+func setTLSDiagnostics(m map[string]any, st tlsconfig.Settings) {
+	m["https-enabled"] = st.UseTLS
+	m["https-insecure-certificate"] = st.IgnoreFilePermissions
+	m["https-ignore-sanity-checks"] = st.IgnoreSanityChecks
+
+	var clientAuth, caPaths string
+	var caIncludeSystem bool
+	if st.UseTLS {
+		clientAuth = st.ClientAuth.String()
+	}
+	if st.ClientCA != nil {
+		caPaths = strings.Join(st.ClientCA.Paths, ", ")
+		caIncludeSystem = st.ClientCA.IncludeSystem
+	}
+	m["https-client-auth-type"] = clientAuth
+	m["https-client-ca-paths"] = caPaths
+	m["https-client-ca-include-system"] = caIncludeSystem
+	m["https-certificate"] = st.ServerCertificate.Path
+	m["https-certificate-serial"] = st.ServerCertificate.Serial
 }
 
 // Err returns a channel for fatal errors that occur on the listener.

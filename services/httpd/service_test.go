@@ -328,7 +328,11 @@ func TestService_Diagnostics_Reload(t *testing.T) {
 		defer th.CheckedClose(t, certMonitor)()
 
 		s := httpd.NewService(httpsOn, certMonitor)
-		require.Equal(t, true, diagnostics(t, s)["https-enabled"])
+		row := diagnostics(t, s)
+		require.Equal(t, true, row["https-enabled"])
+		// Only the TLS manager knows these, and Open creates it.
+		require.NotContains(t, row, "https-certificate")
+		require.NotContains(t, row, "https-certificate-serial")
 	})
 
 	t.Run("reload updates TLS settings", func(t *testing.T) {
@@ -337,6 +341,12 @@ func TestService_Diagnostics_Reload(t *testing.T) {
 		require.Equal(t, false, before["https-enabled"])
 		require.Equal(t, false, before["https-insecure-certificate"])
 		require.Equal(t, false, before["https-ignore-sanity-checks"])
+		// Settings that describe TLS in use are empty while TLS is off.
+		require.Equal(t, "", before["https-client-auth-type"])
+		require.Equal(t, "", before["https-client-ca-paths"])
+		require.Equal(t, false, before["https-client-ca-include-system"])
+		require.Equal(t, "", before["https-certificate"])
+		require.Equal(t, "", before["https-certificate-serial"])
 
 		reloaded := httpsOn
 		reloaded.HTTPSInsecureCertificate = true
@@ -347,9 +357,42 @@ func TestService_Diagnostics_Reload(t *testing.T) {
 		require.Equal(t, true, after["https-enabled"])
 		require.Equal(t, true, after["https-insecure-certificate"])
 		require.Equal(t, true, after["https-ignore-sanity-checks"])
+		require.Equal(t, tls.NoClientCert.String(), after["https-client-auth-type"])
+		// Clients are not verified, so no client CA is in effect.
+		require.Equal(t, "", after["https-client-ca-paths"])
+		require.Equal(t, false, after["https-client-ca-include-system"])
+		require.Equal(t, ss.CertPath, after["https-certificate"])
+		require.Equal(t, loadCertSerial(t, ss.CertPath, ss.KeyPath).String(), after["https-certificate-serial"])
 
 		reload(t, s, httpsOff)
 		require.Equal(t, before, diagnostics(t, s))
+	})
+
+	t.Run("client authentication and certificate", func(t *testing.T) {
+		auth := toml.TlsClientAuthType(tls.RequireAndVerifyClientCert)
+		mtls := httpsOn
+		mtls.HTTPSClientAuthType = &auth
+		mtls.HTTPSClientCA = &tlsconfig.CAConfig{Paths: []string{ss.CACertPath}}
+
+		s := openService(t, mtls)
+		row := diagnostics(t, s)
+		require.Equal(t, tls.RequireAndVerifyClientCert.String(), row["https-client-auth-type"])
+		require.Equal(t, ss.CACertPath, row["https-client-ca-paths"])
+		require.Equal(t, false, row["https-client-ca-include-system"])
+		require.Equal(t, ss.CertPath, row["https-certificate"])
+		require.Equal(t, loadCertSerial(t, ss.CertPath, ss.KeyPath).String(), row["https-certificate-serial"])
+
+		// A reload to another certificate reports it.
+		ssB := selfsigned.NewSelfSignedCert(t)
+		reloaded := mtls
+		reloaded.HTTPSCertificate = ssB.CertPath
+		reloaded.HTTPSPrivateKey = ssB.KeyPath
+		reload(t, s, reloaded)
+
+		row = diagnostics(t, s)
+		require.Equal(t, ssB.CertPath, row["https-certificate"])
+		require.Equal(t, loadCertSerial(t, ssB.CertPath, ssB.KeyPath).String(), row["https-certificate-serial"])
+		require.Equal(t, tls.RequireAndVerifyClientCert.String(), row["https-client-auth-type"])
 	})
 
 	t.Run("reload keeps settings that do not reload", func(t *testing.T) {
@@ -395,13 +438,6 @@ func TestService_Diagnostics_Reload(t *testing.T) {
 		require.Equal(t, []string{"enabled"}, d.Columns)
 		require.Equal(t, [][]any{{false}}, d.Rows)
 	})
-}
-
-// TestService_Open_NoConfig verifies that a Service not created by NewService
-// fails to open instead of running without a configuration.
-func TestService_Open_NoConfig(t *testing.T) {
-	var s httpd.Service
-	require.ErrorIs(t, s.Open(), httpd.ErrNoConfig)
 }
 
 // TestService_Open_ClientCertAuth verifies that, when configured with a client

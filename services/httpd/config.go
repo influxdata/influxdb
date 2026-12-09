@@ -118,7 +118,12 @@ func (c Config) Diagnostics() (*diagnostics.Diagnostics, error) {
 		}), nil
 	}
 
-	return diagnostics.RowFromMap(map[string]interface{}{
+	return diagnostics.RowFromMap(c.diagnosticsMap()), nil
+}
+
+// diagnosticsMap returns the diagnostics of an enabled c, keyed by column.
+func (c Config) diagnosticsMap() map[string]any {
+	return map[string]any{
 		"enabled":                    true,
 		"bind-address":               c.BindAddress,
 		"https-enabled":              c.HTTPSEnabled,
@@ -128,7 +133,7 @@ func (c Config) Diagnostics() (*diagnostics.Diagnostics, error) {
 		"max-connection-limit":       c.MaxConnectionLimit,
 		"access-log-path":            c.AccessLogPath,
 		"flux-enabled":               c.FluxEnabled,
-	}), nil
+	}
 }
 
 // StatusFilter will check if an http status code matches a certain pattern.
@@ -246,21 +251,4 @@ func (c Config) TLSManagerOpts() []tlsconfig.TLSConfigManagerOpt {
 		tlsconfig.WithClientAuthPtr(clientAuthType),
 		tlsconfig.WithClientCA(c.HTTPSClientCA),
 	}
-}
-
-// withTLSSettingsFrom returns c with the settings TLSManagerOpts reads replaced
-// by other's. A reload changes only these settings, so the running service
-// records them and keeps everything else as it was created.
-//
-// It must copy exactly the fields TLSManagerOpts reads.
-func (c Config) withTLSSettingsFrom(other Config) Config {
-	c.HTTPSEnabled = other.HTTPSEnabled
-	c.TLS = other.TLS
-	c.HTTPSCertificate = other.HTTPSCertificate
-	c.HTTPSPrivateKey = other.HTTPSPrivateKey
-	c.HTTPSInsecureCertificate = other.HTTPSInsecureCertificate
-	c.HTTPSIgnoreSanityChecks = other.HTTPSIgnoreSanityChecks
-	c.HTTPSClientAuthType = other.HTTPSClientAuthType
-	c.HTTPSClientCA = other.HTTPSClientCA
-	return c
 }
