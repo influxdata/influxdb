@@ -38,8 +38,10 @@ var ErrNotSet = errors.New("safeatomic: Pointer has not been set by Init")
 // Init and every successful Update or CompareAndSwap give the Pointer a new
 // generation, one higher than the last. An unset Pointer has generation 0.
 //
-// Load returns the T shared by all readers. Never modify it; use Update
-// instead.
+// Writes take a T, but Load returns a *T. Writes copy the T so that a caller
+// cannot store nil, or keep a pointer to the stored T and modify it. Load
+// returns a pointer so that reads copy nothing. All readers share that T, so
+// never modify it; use Update instead.
 //
 // A Pointer must not be copied after first use.
 type Pointer[T any] struct {
