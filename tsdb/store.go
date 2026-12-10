@@ -1120,6 +1120,14 @@ func (s *Store) DeleteShard(shardID uint64) error {
 		s.shardDeletes.Done()
 	}()
 
+	// A write or restore that found the shard before it left s.shards may still
+	// be running. Wait for it and reject later ones, so every series the shard
+	// holds is in the set read below. A series added after that would be left in
+	// the shared index and series file once the shard is gone. This comes before
+	// the index is fetched because a restore reopens the shard, which replaces
+	// its index: one fetched earlier would be closed and lack the restored series.
+	sh.blockWritesForDeletion()
+
 	// Get the shard's local bitset of series IDs.
 	index, err := sh.Index()
 	if err != nil {
@@ -1128,12 +1136,6 @@ func (s *Store) DeleteShard(shardID uint64) error {
 
 	// The shard is closed below, after which it no longer reports its index type.
 	indexType := index.Type()
-
-	// A write that found the shard before it left s.shards may still be running.
-	// Wait for it and reject later ones, so every series the shard holds is in
-	// the set read below. A series added after that would be left in the shared
-	// index and series file once the shard is gone.
-	sh.blockWritesForDeletion()
 
 	// Work on a copy, since the inmem index returns the shard's live set, which
 	// the comparison below would modify. Iterating the live set would also hold
