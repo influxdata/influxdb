@@ -1872,9 +1872,22 @@ func (s *Store) ShardRelativePath(id uint64) (string, error) {
 // DeleteSeries loops through the local shards and deletes the series data for
 // the passed in series keys.
 func (s *Store) DeleteSeries(database string, sources []influxql.Source, condition influxql.Expr) error {
+	const op = "deleting series"
+	s.mu.RLock()
+	ctx := s.closeCtx
+	s.mu.RUnlock()
+	if err := cancelCause(ctx, op); err != nil {
+		return err
+	}
+
 	// Expand regex expressions in the FROM clause.
 	a, err := s.ExpandSources(sources)
-	if err != nil {
+	if closeErr := cancelCause(ctx, op); closeErr != nil {
+		// Checked first: a closing store has no shards, or closed ones, so the
+		// expansion fails or finds no measurements, which would otherwise read
+		// as nothing to delete.
+		return closeErr
+	} else if err != nil {
 		return err
 	} else if len(sources) > 0 && len(a) == 0 {
 		return nil
@@ -1899,7 +1912,6 @@ func (s *Store) DeleteSeries(database string, sources []influxql.Source, conditi
 		max = influxql.MaxTime
 	}
 
-	var ctx context.Context
 	getEpochsAndShards := func() (error, []*Shard, map[uint64]*epochTracker, *SeriesFile) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
@@ -1938,7 +1950,6 @@ func (s *Store) DeleteSeries(database string, sources []influxql.Source, conditi
 		return nil, shards, epochs, sfile
 	}
 
-	const op = "deleting series"
 	err, shards, epochs, sfile := getEpochsAndShards()
 	if closeErr := cancelCause(ctx, op); closeErr != nil {
 		// Checked first: a closed store has no series files, which would

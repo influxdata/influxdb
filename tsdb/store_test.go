@@ -576,6 +576,10 @@ func TestStore_Close_CancelsSeriesDeletes(t *testing.T) {
 				require.ErrorIs(t, awaitResult(t, deleted, name), tsdb.ErrStoreClosed, "cancelled %s", name)
 				require.NoError(t, awaitResult(t, closed, "Close"), "Close")
 
+				// A closed store has no shards, so the measurement the delete
+				// names is not found, which must not read as nothing to delete.
+				require.ErrorIs(t, op(s), tsdb.ErrStoreClosed, "%s on the closed store", name)
+
 				require.NoError(t, s.Reopen(t), "reopening store")
 				sh := s.Shard(1)
 				require.NotNil(t, sh, "shard after reopen")
