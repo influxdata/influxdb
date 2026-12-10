@@ -178,6 +178,7 @@ func (p *Partition) Open() (rErr error) {
 	filename := filepath.Join(p.path, ManifestFileName)
 	// Read manifest file.
 	m, manifestSize, err := ReadManifestFile(filename)
+	manifestFound := err == nil
 	if os.IsNotExist(err) {
 		m = NewManifest(p.ManifestPath())
 	} else if err != nil {
@@ -234,9 +235,12 @@ func (p *Partition) Open() (rErr error) {
 	// Set initial sequence number.
 	p.seq = p.fileSet.MaxID()
 
-	// Delete any files not in the manifest.
-	if err := p.deleteNonManifestFiles(m); err != nil {
-		return err
+	// Delete any files not in the manifest. Without a manifest on disk there
+	// is nothing to say which files are leftovers, so every file is kept.
+	if manifestFound {
+		if err := p.deleteNonManifestFiles(m); err != nil {
+			return fmt.Errorf("listing partition %q for files its manifest does not name: %w", p.path, err)
+		}
 	}
 
 	// Ensure a log file exists.
@@ -286,7 +290,9 @@ func (p *Partition) openIndexFile(path string) (*IndexFile, error) {
 	return f, nil
 }
 
-// deleteNonManifestFiles removes all files not in the manifest.
+// deleteNonManifestFiles removes all files not in the manifest. A file that
+// cannot be removed is logged and left in place: it is not part of the index,
+// so it does not stop the partition opening.
 func (p *Partition) deleteNonManifestFiles(m *Manifest) (rErr error) {
 	dir, err := os.Open(p.path)
 	if err != nil {
@@ -306,8 +312,10 @@ func (p *Partition) deleteNonManifestFiles(m *Manifest) (rErr error) {
 			continue
 		}
 
-		if err := os.RemoveAll(filename); err != nil {
-			return err
+		path := filepath.Join(p.path, filename)
+		if err := os.RemoveAll(path); err != nil {
+			p.logger.Warn("Cannot remove file the manifest does not name",
+				zap.String("path", path), zap.Error(err))
 		}
 	}
 

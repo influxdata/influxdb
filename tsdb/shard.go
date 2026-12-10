@@ -427,25 +427,27 @@ func (s *Shard) Close() error {
 	return s.closeNoLock()
 }
 
-// closeNoLock closes the shard an removes reference to the shard from associated
-// indexes, unless clean is false.
+// closeNoLock closes the shard's engine and index. Whichever of them fails to
+// close is kept and reported, so that the failure is not taken for a closed
+// shard and a later call closes what is left. One that did close is not
+// closed again.
 func (s *Shard) closeNoLock() error {
-	if s._engine == nil {
-		return nil
+	var errs []error
+	if s._engine != nil {
+		if err := s._engine.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("closing engine of shard %d at %q: %w", s.id, s.path, err))
+		} else {
+			s._engine = nil
+		}
 	}
-
-	err := s._engine.Close()
-	if err == nil {
-		s._engine = nil
-	}
-
-	// The index is already closed and nil if this retries a failed engine close.
 	if s.index != nil {
-		if e := s.index.Close(); e == nil {
+		if err := s.index.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("closing index of shard %d at %q: %w", s.id, s.path, err))
+		} else {
 			s.index = nil
 		}
 	}
-	return err
+	return errors.Join(errs...)
 }
 
 // IndexType returns the index version being used for this shard.

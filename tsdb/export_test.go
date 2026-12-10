@@ -106,3 +106,42 @@ func (s *Store) FailNextEngineCloseForTest(shardID uint64, err error, closeFirst
 	sh._engine = &failCloseOnceEngine{Engine: sh._engine, err: err, closeFirst: closeFirst}
 	return true
 }
+
+// failCloseOnceIndex fails its first Close without closing the wrapped index.
+// Later Closes close it.
+type failCloseOnceIndex struct {
+	Index
+	err    error
+	failed atomic.Bool
+}
+
+func (i *failCloseOnceIndex) Close() error {
+	if i.failed.CompareAndSwap(false, true) {
+		return i.err
+	}
+	return i.Index.Close()
+}
+
+// FailNextIndexCloseForTest makes the next Close of the shard's index return
+// err without closing it. Later Closes close the index. It returns false if
+// the shard is not open.
+func (s *Store) FailNextIndexCloseForTest(shardID uint64, err error) bool {
+	sh := s.Shard(shardID)
+	if sh == nil {
+		return false
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh._engine == nil || sh.index == nil {
+		return false
+	}
+	sh.index = &failCloseOnceIndex{Index: sh.index, err: err}
+	return true
+}
+
+// IndexClosedForTest reports whether the shard has closed and dropped its index.
+func (s *Shard) IndexClosedForTest() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.index == nil
+}

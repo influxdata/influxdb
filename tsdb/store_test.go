@@ -184,6 +184,9 @@ func TestStore_Close_WaitsForDeleteShard(t *testing.T) {
 				10*time.Second, time.Millisecond, "DeleteShard never removed the shard from the store")
 
 			closed := runAsync(s.Store.Close)
+			// Barrier: without it the DeleteShard(2) below could run before Close
+			// has begun, and delete the shard.
+			s.waitClosing(t)
 			requireBlocked(t, closed, "Close returned while DeleteShard was running")
 			require.ErrorIs(t, s.DeleteShard(2), tsdb.ErrStoreClosed, "DeleteShard after Close started")
 
@@ -316,6 +319,73 @@ func TestStore_Close_RetriesAfterFailure(t *testing.T) {
 				require.NotNil(t, mf.Field("value"), "field lost across failed Close and retry")
 			})
 		}
+	}
+}
+
+// TestStore_Close_ReportsIndexCloseFailure checks that a shard whose index
+// fails to close is not reported as closed: Close returns the failure, and
+// calling Close again closes the index that was left open. It was once
+// dropped, and the shard then counted as closed with its index files open.
+func TestStore_Close_ReportsIndexCloseFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, index := range tsdb.RegisteredIndexes() {
+		t.Run(index, func(t *testing.T) {
+			s := MustOpenStore(t, index)
+			t.Cleanup(func() { s.CloseStore(t, index) })
+			require.NoError(t, s.CreateShard("db0", "rp0", 1, true), "creating shard")
+			sh := s.Shard(1)
+			require.NotNil(t, sh, "expected shard")
+			require.NoError(t, s.WriteToShard(tsdb.WriteContext{}, 1, []models.Point{
+				models.MustNewPoint("cpu", models.NewTags(map[string]string{"host": "a"}),
+					map[string]interface{}{"value": 1.0}, time.Unix(1, 0)),
+			}), "writing point")
+
+			closeErr := errors.New("injected index close failure")
+			require.True(t, s.FailNextIndexCloseForTest(1, closeErr), "shard not open")
+
+			require.ErrorIs(t, s.Store.Close(), closeErr, "first Close")
+			require.False(t, sh.IndexClosedForTest(), "index dropped although closing it failed")
+			_, err := sh.Index()
+			require.ErrorIs(t, err, tsdb.ErrEngineClosed, "engine left open by the failed Close")
+
+			require.NotPanics(t, func() {
+				require.NoError(t, s.Store.Close(), "retrying Close")
+			}, "retrying Close")
+			require.True(t, sh.IndexClosedForTest(), "retry did not close the index")
+			require.NoError(t, s.Store.Close(), "Close after successful retry")
+
+			require.NoError(t, s.Reopen(t), "reopening store")
+			require.NotNil(t, s.Shard(1), "shard 1 after reopen")
+			mf := s.Shard(1).MeasurementFields([]byte("cpu"))
+			require.NotNil(t, mf.Field("value"), "field lost across failed Close and retry")
+		})
+	}
+}
+
+// TestStore_DeleteShard_IndexCloseFailure checks that DeleteShard does not
+// remove a shard's files when the shard's index failed to close.
+func TestStore_DeleteShard_IndexCloseFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, index := range tsdb.RegisteredIndexes() {
+		t.Run(index, func(t *testing.T) {
+			s := MustOpenStore(t, index)
+			t.Cleanup(func() { s.CloseStore(t, index) })
+			require.NoError(t, s.CreateShard("db0", "rp0", 1, true), "creating shard")
+			sh := s.Shard(1)
+			require.NotNil(t, sh, "expected shard")
+			// DeleteShard drops the shard from the store before it closes it,
+			// so nothing else closes this one once the delete has failed.
+			t.Cleanup(func() { require.NoError(t, sh.Close(), "closing shard") })
+
+			closeErr := errors.New("injected index close failure")
+			require.True(t, s.FailNextIndexCloseForTest(1, closeErr), "shard not open")
+
+			require.ErrorIs(t, s.DeleteShard(1), closeErr, "DeleteShard")
+			require.DirExists(t, sh.Path(), "shard files removed although its index did not close")
+			require.False(t, sh.IndexClosedForTest(), "index dropped although closing it failed")
+		})
 	}
 }
 

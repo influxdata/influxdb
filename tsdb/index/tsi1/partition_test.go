@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -76,6 +78,99 @@ func TestPartition_Open(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPartition_Open_RemovesNonManifestFiles checks that Open removes files in
+// the partition directory that the manifest does not name, such as the partial
+// output of an interrupted compaction, and only files in that directory: the
+// sweep once removed by bare file name, relative to the working directory.
+func TestPartition_Open_RemovesNonManifestFiles(t *testing.T) {
+	const orphan = "L2-00000099.tsi"
+
+	// closedPartition returns a closed partition holding measurement cpu, and
+	// the names of the files its manifest names.
+	closedPartition := func(t *testing.T) (*Partition, []string) {
+		sfile := MustOpenSeriesFile()
+		t.Cleanup(func() { require.NoError(t, sfile.Close(), "closing series file") })
+		p := MustOpenPartition(sfile.SeriesFile)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(p.Path()), "removing partition dir") })
+		// Runs before the removal above. Close is a no-op if already closed.
+		t.Cleanup(func() { require.NoError(t, p.Partition.Close(), "closing partition") })
+
+		// Long age so the series stays in the active log file.
+		p.Partition.SetMaxLogFileAge(time.Hour)
+		_, err := p.CreateSeriesListIfNotExists(
+			[][]byte{[]byte("cpu")},
+			[]models.Tags{models.NewTags(map[string]string{"region": "east"})},
+			notrack)
+		require.NoError(t, err, "creating series")
+		require.NoError(t, p.Partition.Close(), "closing partition")
+		named := partitionDirNames(t, p.Partition)
+		require.NotEmpty(t, named, "no files named by the manifest")
+		return p, named
+	}
+	// reopen opens p's directory as a new Partition, the way a restart does.
+	reopen := func(t *testing.T, p *Partition) *tsi1.Partition {
+		reopened := tsi1.NewPartition(p.SeriesFile(), p.Path())
+		require.NoError(t, reopened.Open(), "reopening partition")
+		t.Cleanup(func() { require.NoError(t, reopened.Close(), "closing reopened partition") })
+		return reopened
+	}
+	requireCPU := func(t *testing.T, p *tsi1.Partition) {
+		exists, err := p.MeasurementExists([]byte("cpu"))
+		require.NoError(t, err, "looking up measurement")
+		require.True(t, exists, "measurement lost across reopen")
+	}
+
+	t.Run("orphan removed", func(t *testing.T) {
+		p, named := closedPartition(t)
+		// A file of the same name in the working directory must survive.
+		t.Chdir(t.TempDir())
+		require.NoError(t, os.WriteFile(orphan, []byte("decoy"), 0o600), "writing decoy")
+		orphanPath := filepath.Join(p.Path(), orphan)
+		require.NoError(t, os.WriteFile(orphanPath, []byte("partial"), 0o600), "writing orphan")
+
+		reopened := reopen(t, p)
+		require.NoFileExists(t, orphanPath, "file not named by the manifest survived Open")
+		require.FileExists(t, orphan, "Open removed a file outside the partition directory")
+		require.Subset(t, partitionDirNames(t, reopened), named, "Open removed files the manifest names")
+		requireCPU(t, reopened)
+	})
+
+	// Without a manifest nothing says which files are leftovers, so Open must
+	// not treat them all as such.
+	t.Run("missing manifest keeps files", func(t *testing.T) {
+		p, named := closedPartition(t)
+		require.NoError(t, os.Remove(filepath.Join(p.Path(), tsi1.ManifestFileName)), "removing manifest")
+
+		reopened := reopen(t, p)
+		require.Subset(t, partitionDirNames(t, reopened), named, "Open removed files when the manifest was missing")
+		// Names alone prove nothing: Open creates a log file under the name the
+		// swept one had. The series it held must still be there.
+		requireCPU(t, reopened)
+	})
+
+	t.Run("failed removal does not fail open", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs directory permissions that stop a removal")
+		}
+		p, named := closedPartition(t)
+		// A read-only directory with a file in it cannot be emptied.
+		stuck := filepath.Join(p.Path(), "stuck")
+		require.NoError(t, os.Mkdir(stuck, 0o700), "creating directory")
+		require.NoError(t, os.WriteFile(filepath.Join(stuck, "f"), nil, 0o600), "writing file")
+		require.NoError(t, os.Chmod(stuck, 0o500), "making directory read-only")
+		// Runs before the cleanup that removes the partition directory.
+		t.Cleanup(func() { require.NoError(t, os.Chmod(stuck, 0o700), "restoring directory mode") })
+		orphanPath := filepath.Join(p.Path(), orphan)
+		require.NoError(t, os.WriteFile(orphanPath, []byte("partial"), 0o600), "writing orphan")
+
+		reopened := reopen(t, p)
+		require.DirExists(t, stuck, "setup: directory was removable")
+		require.NoFileExists(t, orphanPath, "sweep stopped at the file it could not remove")
+		require.Subset(t, partitionDirNames(t, reopened), named, "Open removed files the manifest names")
+		requireCPU(t, reopened)
+	})
 }
 
 func TestPartition_Manifest(t *testing.T) {
@@ -367,6 +462,343 @@ func TestPartition_Close_WaitsForReclaim(t *testing.T) {
 	}
 	_, err = os.Stat(logPath)
 	require.ErrorIs(t, err, os.ErrNotExist, "replaced log file still on disk after Close")
+}
+
+// openPartitionWithLevelOneFiles opens a partition and compacts one log file at
+// a time until two level 1 index files sit next to each other, which is what a
+// level compaction picks up. It returns with compactions disabled, so that
+// compaction has not started, and with the number of measurements written
+// (named m0, m1, ...). Cleanup closes the partition and removes its directory.
+func openPartitionWithLevelOneFiles(t *testing.T, sfile *tsdb.SeriesFile) (*Partition, int) {
+	t.Helper()
+	p := MustOpenPartition(sfile)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(p.Path()), "removing partition dir") })
+	// Runs before the removal above. Close is a no-op if the test closed it.
+	t.Cleanup(func() { require.NoError(t, p.Partition.Close(), "closing partition") })
+
+	// Long age so writing a series does not auto-roll the active log file.
+	p.Partition.SetMaxLogFileAge(time.Hour)
+
+	// Two rounds are enough unless the compaction that Open starts in the
+	// background lands between a round's install and its DisableCompactions and
+	// merges the pair early. It runs once, so two more rounds rebuild the pair.
+	const maxRounds = 5
+	for round := range maxRounds {
+		// Raise the threshold so the write does not roll the log by itself.
+		p.Partition.SetMaxLogFileSize(tsdb.DefaultMaxIndexLogFileSize)
+		_, err := p.CreateSeriesListIfNotExists(
+			[][]byte{[]byte(fmt.Sprintf("m%d", round))},
+			[]models.Tags{models.NewTags(map[string]string{"region": "east"})},
+			notrack)
+		require.NoError(t, err, "creating series")
+
+		// Pin the log file so its compaction installs the level 1 file and then
+		// blocks closing the log, before it looks for a level compaction.
+		fs, err := p.RetainFileSet()
+		require.NoError(t, err, "retaining file set")
+		release := sync.OnceFunc(fs.Release)
+		t.Cleanup(release)
+		var logPath string
+		for _, f := range fs.Files() {
+			if f.Level() == 0 {
+				require.Empty(t, logPath, "expected only the active log file at level 0")
+				logPath = f.Path()
+			}
+		}
+		require.NotEmpty(t, logPath, "no active log file")
+
+		p.Partition.SetMaxLogFileSize(1)
+		p.Compact()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			cur, err := p.RetainFileSet()
+			if !assert.NoError(c, err, "retaining current file set") {
+				return
+			}
+			defer cur.Release()
+			for _, f := range cur.Files() {
+				assert.NotEqual(c, logPath, f.Path(), "replaced log file still in the file set")
+			}
+		}, 10*time.Second, time.Millisecond, "log compaction never swapped in its index file")
+
+		p.DisableCompactions()
+		release()
+		require.Eventually(t, func() bool { return p.RunningCompactionN() == 0 },
+			10*time.Second, time.Millisecond, "compaction goroutines did not exit")
+
+		cur, err := p.RetainFileSet()
+		require.NoError(t, err, "retaining current file set")
+		levelOneN := len(cur.LastContiguousIndexFilesByLevel(1))
+		cur.Release()
+		if levelOneN == 2 {
+			return p, round + 1
+		}
+		p.EnableCompactions()
+	}
+	require.FailNow(t, "could not build two adjacent level 1 index files")
+	return nil, 0
+}
+
+// TestPartition_CompactToLevel_ContinuesPastFailure checks that a level
+// compaction which cannot close or cannot remove one of the files it replaced
+// still closes and removes the rest.
+func TestPartition_CompactToLevel_ContinuesPastFailure(t *testing.T) {
+	// run starts a level compaction of two files, holds it at the point where it
+	// is about to close the first, calls inject on that file and lets it go. It
+	// returns the first file's path once the second has been removed.
+	run := func(t *testing.T, inject func(t *testing.T, first *tsi1.IndexFile)) (*Partition, string) {
+		sfile := MustOpenSeriesFile()
+		t.Cleanup(func() { require.NoError(t, sfile.Close(), "closing series file") })
+		p, _ := openPartitionWithLevelOneFiles(t, sfile.SeriesFile)
+
+		// The reference makes the compaction block closing files[0], the first
+		// file its cleanup loop visits, after it has installed its output.
+		fs, err := p.RetainFileSet()
+		require.NoError(t, err, "retaining file set")
+		release := sync.OnceFunc(fs.Release)
+		t.Cleanup(release)
+		files := fs.LastContiguousIndexFilesByLevel(1)
+		require.Len(t, files, 2, "level 1 files to compact")
+		first, second := files[0], files[1]
+		firstPath, secondPath := first.Path(), second.Path()
+
+		p.EnableCompactions()
+		p.Compact()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, p.Wait(ctx), "waiting for the level compaction to install")
+
+		cur, err := p.RetainFileSet()
+		require.NoError(t, err, "retaining current file set")
+		var paths []string
+		for _, f := range cur.Files() {
+			paths = append(paths, f.Path())
+		}
+		cur.Release()
+		require.NotContains(t, paths, firstPath, "level compaction did not replace its first input")
+		require.NotContains(t, paths, secondPath, "level compaction did not replace its second input")
+		require.FileExists(t, secondPath, "replaced file removed while a reader still holds it")
+
+		inject(t, first)
+		release()
+
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(secondPath)
+			return errors.Is(err, os.ErrNotExist)
+		}, 10*time.Second, time.Millisecond,
+			"compaction stopped at the failing file and left the next one on disk")
+		return p, firstPath
+	}
+
+	t.Run("close fails", func(t *testing.T) {
+		var unmap func() error
+		p, firstPath := run(t, func(t *testing.T, first *tsi1.IndexFile) {
+			unmap = first.FailCloseForTest()
+		})
+		require.NoError(t, p.Partition.Close(), "closing partition")
+		// Close waited for the compaction goroutine, so its verdict on the
+		// first file is final: a file that did not close is not removed.
+		require.FileExists(t, firstPath, "file removed although closing it failed")
+		require.NoError(t, unmap(), "unmapping the file whose close was made to fail")
+	})
+
+	t.Run("remove fails", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("a mapped file cannot be removed out from under the compaction on Windows")
+		}
+		p, _ := run(t, func(t *testing.T, first *tsi1.IndexFile) {
+			// The compaction's own os.Remove then fails with ENOENT.
+			require.NoError(t, os.Remove(first.Path()), "removing first file ahead of the compaction")
+		})
+		require.NoError(t, p.Partition.Close(), "closing partition")
+	})
+}
+
+// partitionDirNames returns the names of the files in p's directory other than
+// the manifest.
+func partitionDirNames(t *testing.T, p *tsi1.Partition) []string {
+	t.Helper()
+	names, err := readPartitionDirNames(p)
+	require.NoError(t, err)
+	return names
+}
+
+// readPartitionDirNames is partitionDirNames for goroutines other than the
+// test's, which must not fail the test themselves.
+func readPartitionDirNames(p *tsi1.Partition) ([]string, error) {
+	entries, err := os.ReadDir(p.Path())
+	if err != nil {
+		return nil, fmt.Errorf("reading partition dir: %w", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Name() != tsi1.ManifestFileName {
+			names = append(names, e.Name())
+		}
+	}
+	return names, nil
+}
+
+// TestPartition_Close_RacesStartingCompaction closes partitions at the same
+// moment compactions are requested on them: half have a log file to compact and
+// half have two level 1 files to merge. Whichever side wins, Close must return
+// with no compaction goroutine left, nothing may touch the directory
+// afterwards, and the partition must reopen with everything written to it.
+func TestPartition_Close_RacesStartingCompaction(t *testing.T) {
+	const (
+		partitionN = 16
+		compactorN = 3
+		perPart    = compactorN + 1 // plus the closer
+		total      = partitionN * perPart
+	)
+
+	// Create test data upfront.
+	type racer struct {
+		p            *Partition
+		sfile        *tsdb.SeriesFile
+		measurementN int
+		before       []string // manifest files before the race
+		closeErr     error
+		afterClose   []string // directory right after Close returned
+		afterErr     error    // from reading afterClose
+	}
+	racers := make([]*racer, partitionN)
+	for i := range racers {
+		sfile := MustOpenSeriesFile()
+		t.Cleanup(func() { require.NoError(t, sfile.Close(), "closing series file") })
+		r := &racer{sfile: sfile.SeriesFile}
+		if i%2 == 0 {
+			// A level compaction is waiting to start.
+			r.p, r.measurementN = openPartitionWithLevelOneFiles(t, sfile.SeriesFile)
+		} else {
+			// A log compaction is waiting to start.
+			r.p = MustOpenPartition(sfile.SeriesFile)
+			t.Cleanup(func() { require.NoError(t, os.RemoveAll(r.p.Path()), "removing partition dir") })
+			t.Cleanup(func() { require.NoError(t, r.p.Partition.Close(), "closing partition") })
+			r.p.Partition.SetMaxLogFileAge(time.Hour)
+			_, err := r.p.CreateSeriesListIfNotExists(
+				[][]byte{[]byte("m0")},
+				[]models.Tags{models.NewTags(map[string]string{"region": "east"})},
+				notrack)
+			require.NoError(t, err, "creating series")
+			r.measurementN = 1
+			r.p.DisableCompactions()
+			r.p.Partition.SetMaxLogFileSize(1)
+		}
+		fs, err := r.p.RetainFileSet()
+		require.NoError(t, err, "retaining file set")
+		for _, f := range fs.Files() {
+			r.before = append(r.before, filepath.Base(f.Path()))
+		}
+		fs.Release()
+		racers[i] = r
+	}
+
+	var mu sync.RWMutex
+	var concurrency, maxConcurrency atomic.Int64
+	// The start gate alone does not make every goroutine overlap, so each one
+	// also waits here until all of them have arrived.
+	proceed := make(chan struct{})
+	enter := func() {
+		c := concurrency.Add(1)
+		for {
+			old := maxConcurrency.Load()
+			if c <= old || maxConcurrency.CompareAndSwap(old, c) {
+				break
+			}
+		}
+		if c == total {
+			close(proceed)
+		}
+		<-proceed
+	}
+
+	var wg sync.WaitGroup
+	mu.Lock()
+	for _, r := range racers {
+		for range compactorN {
+			wg.Add(1)
+			go func() {
+				mu.RLock()
+				defer mu.RUnlock()
+				defer wg.Done()
+				enter()
+				defer concurrency.Add(-1)
+				r.p.EnableCompactions()
+				r.p.Compact()
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			mu.RLock()
+			defer mu.RUnlock()
+			defer wg.Done()
+			enter()
+			defer concurrency.Add(-1)
+			r.closeErr = r.p.Partition.Close()
+			r.afterClose, r.afterErr = readPartitionDirNames(r.p.Partition)
+		}()
+	}
+	mu.Unlock() // Release to start all goroutines simultaneously
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Minute):
+		require.FailNow(t, "deadlock: Close and Compact did not all return")
+	}
+	t.Logf("max concurrency: %d", maxConcurrency.Load())
+	require.Equal(t, int64(total), maxConcurrency.Load(), "goroutines did not all overlap")
+
+	var installedN int
+	for i, r := range racers {
+		require.NoError(t, r.closeErr, "closing partition %d", i)
+		require.NoError(t, r.afterErr, "partition %d: listing directory after Close", i)
+		require.Zero(t, r.p.CurrentCompactionN(), "partition %d: compaction still installing after Close", i)
+		require.Zero(t, r.p.RunningCompactionN(), "partition %d: compaction goroutine alive after Close", i)
+
+		// An interrupted compaction may leave partial output behind for the next
+		// Open to sweep, so the directory can hold more than the manifest names,
+		// never less.
+		m, _, err := tsi1.ReadManifestFile(filepath.Join(r.p.Path(), tsi1.ManifestFileName))
+		require.NoError(t, err, "partition %d: reading manifest", i)
+		require.Subset(t, r.afterClose, m.Files, "partition %d: manifest names files missing from disk", i)
+		// Only reports which side of the race won; either is correct.
+		slices.Sort(r.before)
+		after := slices.Sorted(slices.Values(m.Files))
+		if !slices.Equal(r.before, after) {
+			installedN++
+		}
+	}
+	t.Logf("%d of %d partitions installed a compaction before Close returned", installedN, partitionN)
+
+	for i, r := range racers {
+		// Every Close has returned by now, some of them a while ago.
+		require.ElementsMatch(t, r.afterClose, partitionDirNames(t, r.p.Partition),
+			"partition %d: directory changed after Close returned", i)
+
+		// Reopen as a new Partition, the way a restart does.
+		p := tsi1.NewPartition(r.sfile, r.p.Path())
+		require.NoError(t, p.Open(), "reopening partition %d", i)
+		for n := range r.measurementN {
+			name := fmt.Sprintf("m%d", n)
+			exists, err := p.MeasurementExists([]byte(name))
+			require.NoError(t, err, "partition %d: looking up %s", i, name)
+			require.True(t, exists, "partition %d: measurement %s lost", i, name)
+		}
+		// Quiesce before Close so no compaction is interrupted this time; Open
+		// swept whatever the race left, so disk and manifest must now agree.
+		p.DisableCompactions()
+		require.NoError(t, p.Wait(context.Background()), "partition %d: waiting for compactions", i)
+		require.NoError(t, p.Close(), "closing reopened partition %d", i)
+		m, _, err := tsi1.ReadManifestFile(filepath.Join(p.Path(), tsi1.ManifestFileName))
+		require.NoError(t, err, "partition %d: reading manifest after reopen", i)
+		require.ElementsMatch(t, m.Files, partitionDirNames(t, p),
+			"partition %d: files on disk do not match the manifest after reopen", i)
+	}
 }
 
 // TestPartition_Wait_ReadersAndDeleters_Stress runs writers that force a log
