@@ -1,13 +1,16 @@
 package tsi1_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -19,6 +22,8 @@ import (
 	"github.com/influxdata/influxdb/tsdb/index/tsi1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestPartition_Open(t *testing.T) {
@@ -137,17 +142,171 @@ func TestPartition_Open_RemovesNonManifestFiles(t *testing.T) {
 		requireCPU(t, reopened)
 	})
 
-	// Without a manifest nothing says which files are leftovers, so Open must
-	// not treat them all as such.
-	t.Run("missing manifest keeps files", func(t *testing.T) {
+	// A partition with no manifest names no files, so the open that finds the
+	// manifest missing removes them all, except the first log file: Open is
+	// about to create a log file of that name, and opens and replays the one
+	// already there.
+	t.Run("missing manifest keeps only the first log file", func(t *testing.T) {
 		p, named := closedPartition(t)
+		require.Equal(t, []string{tsi1.FormatLogFileName(1)}, named, "setup: files of an uncompacted partition")
 		require.NoError(t, os.Remove(filepath.Join(p.Path(), tsi1.ManifestFileName)), "removing manifest")
+		for _, stray := range []string{tsi1.FormatLogFileName(2), tsi1.FormatIndexFileName(42, 3)} {
+			require.NoError(t, os.WriteFile(filepath.Join(p.Path(), stray), []byte("stray"), 0o600), "writing %s", stray)
+		}
 
 		reopened := reopen(t, p)
-		require.Subset(t, partitionDirNames(t, reopened), named, "Open removed files when the manifest was missing")
-		// Names alone prove nothing: Open creates a log file under the name the
-		// swept one had. The series it held must still be there.
+		require.Equal(t, named, partitionDirNames(t, reopened), "files left by Open")
+		m, _, err := tsi1.ReadManifestFile(filepath.Join(p.Path(), tsi1.ManifestFileName))
+		require.NoError(t, err, "reading the manifest Open wrote")
+		require.Equal(t, named, m.Files, "files named by the new manifest")
+		// The name being present proves nothing, since Open would have created
+		// it anyway: the series the log file held must still be indexed.
 		requireCPU(t, reopened)
+	})
+
+	// An index can be rebuilt and a refused write cannot be got back, so a
+	// partition that has lost its manifest, and with it the series in its
+	// compacted files, must still open and take writes, however often it is
+	// reopened.
+	t.Run("missing manifest does not stop writes", func(t *testing.T) {
+		sfile := MustOpenSeriesFile()
+		t.Cleanup(func() { require.NoError(t, sfile.Close(), "closing series file") })
+		p, _ := openPartitionWithLevelOneFiles(t, sfile.SeriesFile)
+		require.NoError(t, p.Partition.Close(), "closing partition")
+		require.NoError(t, os.Remove(filepath.Join(p.Path(), tsi1.ManifestFileName)), "removing manifest")
+
+		for round := range 3 {
+			reopened := tsi1.NewPartition(sfile.SeriesFile, p.Path())
+			require.NoError(t, reopened.Open(), "reopen %d", round)
+			name := []byte(fmt.Sprintf("after%d", round))
+			_, err := reopened.CreateSeriesListIfNotExists([][]byte{name},
+				[]models.Tags{models.NewTags(map[string]string{"region": "east"})}, notrack)
+			require.NoError(t, err, "reopen %d: writing a series", round)
+			// Everything written since the manifest went missing is kept.
+			for earlier := range round + 1 {
+				name := []byte(fmt.Sprintf("after%d", earlier))
+				exists, err := reopened.MeasurementExists(name)
+				require.NoError(t, err, "reopen %d: looking up %s", round, name)
+				require.True(t, exists, "reopen %d: measurement %s lost", round, name)
+			}
+			reopened.DisableCompactions()
+			require.NoError(t, reopened.Wait(context.Background()), "reopen %d: waiting for compactions", round)
+			require.NoError(t, reopened.Close(), "reopen %d: closing", round)
+		}
+	})
+
+	// When the manifest names no log file that can still take writes, Open
+	// makes a new one active. A file of that name already on disk is opened
+	// and replayed, so it must not be removed first.
+	t.Run("log file about to become active is kept", func(t *testing.T) {
+		p, named := closedPartition(t)
+		require.Equal(t, []string{tsi1.FormatLogFileName(1)}, named, "setup: files of an uncompacted partition")
+
+		// Build a log file holding another measurement, in a partition of the
+		// same series file, and leave it where the next log file will go.
+		donor := tsi1.NewPartition(p.SeriesFile(), MustTempPartitionDir())
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(donor.Path()), "removing donor dir") })
+		require.NoError(t, donor.Open(), "opening donor partition")
+		donor.SetMaxLogFileAge(time.Hour)
+		_, err := donor.CreateSeriesListIfNotExists(
+			[][]byte{[]byte("mem")},
+			[]models.Tags{models.NewTags(map[string]string{"region": "west"})},
+			notrack)
+		require.NoError(t, err, "creating series in donor partition")
+		require.NoError(t, donor.Close(), "closing donor partition")
+		data, err := os.ReadFile(filepath.Join(donor.Path(), tsi1.FormatLogFileName(1)))
+		require.NoError(t, err, "reading donor log file")
+		require.NotEmpty(t, data, "donor log file")
+		next := tsi1.FormatLogFileName(2)
+		require.NoError(t, os.WriteFile(filepath.Join(p.Path(), next), data, 0o600), "writing %s", next)
+
+		// With this threshold the log file the manifest names is full.
+		reopened := tsi1.NewPartition(p.SeriesFile(), p.Path())
+		reopened.SetMaxLogFileSize(1)
+		reopened.DisableCompactions()
+		require.NoError(t, reopened.Open(), "reopening partition")
+		t.Cleanup(func() { require.NoError(t, reopened.Close(), "closing reopened partition") })
+
+		require.Contains(t, reopened.Manifest().Files, next, "manifest does not name the log file made active")
+		for _, name := range []string{"cpu", "mem"} {
+			exists, err := reopened.MeasurementExists([]byte(name))
+			require.NoError(t, err, "looking up %s", name)
+			require.True(t, exists, "measurement %s lost", name)
+		}
+	})
+
+	// The removal is the last thing Open does, so an Open that fails for some
+	// other reason has removed nothing.
+	t.Run("failed open removes nothing", func(t *testing.T) {
+		sfile := MustOpenSeriesFile()
+		t.Cleanup(func() { require.NoError(t, sfile.Close(), "closing series file") })
+		p, _ := openPartitionWithLevelOneFiles(t, sfile.SeriesFile)
+		require.NoError(t, p.Partition.Close(), "closing partition")
+		require.NoError(t, os.Remove(filepath.Join(p.Path(), tsi1.ManifestFileName)), "removing manifest")
+		before := partitionDirNames(t, p.Partition)
+		require.NotEmpty(t, before, "setup: no files to lose")
+
+		// Open finds no manifest, and then cannot write the new one.
+		reopened := tsi1.NewPartition(sfile.SeriesFile, p.Path())
+		reopened.SetManifestPathForTest(badManifestPath)
+		require.Error(t, reopened.Open(), "setup: Open succeeded without writing its manifest")
+		require.Subset(t, partitionDirNames(t, p.Partition), before, "a failed Open removed files")
+	})
+
+	// Losing the manifest loses series from the index without any error, so
+	// the log is the only place an operator can learn the index needs
+	// rebuilding. A partition with no data to lose must not raise the alarm.
+	t.Run("missing manifest is logged", func(t *testing.T) {
+		const message = "Partition has files but no manifest"
+		// openLogged opens path as a new Partition and returns what was logged
+		// about a missing manifest while it opened.
+		openLogged := func(t *testing.T, sfile *tsdb.SeriesFile, path string) []observer.LoggedEntry {
+			core, logs := observer.New(zap.WarnLevel)
+			opened := tsi1.NewPartition(sfile, path)
+			opened.WithLogger(zap.New(core))
+			require.NoError(t, opened.Open(), "opening partition")
+			require.NoError(t, opened.Close(), "closing partition")
+			return logs.Filter(func(e observer.LoggedEntry) bool {
+				return strings.Contains(e.Message, message)
+			}).All()
+		}
+
+		p, named := closedPartition(t)
+		sfile := p.SeriesFile()
+		require.Empty(t, openLogged(t, sfile, p.Path()), "logged although the manifest is present")
+
+		// The first log file is kept and replayed, so with only that in the
+		// partition nothing is lost and nothing is logged.
+		require.Equal(t, []string{tsi1.FormatLogFileName(1)}, named, "setup: files of an uncompacted partition")
+		require.NoError(t, os.Remove(filepath.Join(p.Path(), tsi1.ManifestFileName)), "removing manifest")
+		require.Empty(t, openLogged(t, sfile, p.Path()), "logged although no file was removed")
+
+		lost := []string{tsi1.FormatLogFileName(2), tsi1.FormatIndexFileName(42, 3)}
+		for _, name := range lost {
+			require.NoError(t, os.WriteFile(filepath.Join(p.Path(), name), []byte("data"), 0o600), "writing %s", name)
+		}
+		require.NoError(t, os.Remove(filepath.Join(p.Path(), tsi1.ManifestFileName)), "removing manifest")
+		logged := openLogged(t, sfile, p.Path())
+		require.Len(t, logged, 1, "log lines about the missing manifest")
+		require.Equal(t, zap.ErrorLevel, logged[0].Level, "level of the log line")
+		fields := logged[0].ContextMap()
+		require.Equal(t, p.Path(), fields["path"], "path in the log line")
+		require.ElementsMatch(t, lost, fields["files"], "files in the log line")
+
+		// A new partition has no files, and one that crashed before it wrote
+		// its first manifest has only an empty log file.
+		fresh := MustTempPartitionDir()
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(fresh), "removing partition dir") })
+		require.Empty(t, openLogged(t, sfile, fresh), "logged about a new partition")
+		require.NoError(t, os.Remove(filepath.Join(fresh, tsi1.ManifestFileName)), "removing manifest")
+		for _, name := range partitionDirNamesAt(t, fresh) {
+			require.NoError(t, os.Truncate(filepath.Join(fresh, name), 0), "emptying %s", name)
+		}
+		// Writing a manifest starts with a temporary file of this form.
+		tmpManifest := filepath.Join(fresh, tsi1.ManifestFileName+"123456")
+		require.NoError(t, os.WriteFile(tmpManifest, []byte("{}"), 0o600), "writing temporary manifest")
+		require.Empty(t, openLogged(t, sfile, fresh), "logged about a partition that crashed before its first manifest")
+		require.NoFileExists(t, tmpManifest, "temporary manifest survived Open")
 	})
 
 	t.Run("failed removal does not fail open", func(t *testing.T) {
@@ -170,6 +329,118 @@ func TestPartition_Open_RemovesNonManifestFiles(t *testing.T) {
 		require.NoFileExists(t, orphanPath, "sweep stopped at the file it could not remove")
 		require.Subset(t, partitionDirNames(t, reopened), named, "Open removed files the manifest names")
 		requireCPU(t, reopened)
+	})
+}
+
+// TestPartition_Open_MovesAsideBadLogFile checks that a log file holding an
+// entry that cannot be decoded does not keep the partition from opening: the
+// file is moved aside whole, an empty one takes its place, and the partition
+// takes writes. The file moved aside survives later opens. If it cannot be
+// moved, Open fails and says so.
+func TestPartition_Open_MovesAsideBadLogFile(t *testing.T) {
+	const movedMessage = "Moved aside log file that failed to replay"
+	const stuckMessage = "Cannot move aside log file that failed to replay"
+	// The first byte is a flag; the rest is not a valid uvarint.
+	poison := bytes.Repeat([]byte{0xff}, 15)
+	logName := tsi1.FormatLogFileName(1)
+
+	// poisoned returns a closed partition whose only log file is poison.
+	poisoned := func(t *testing.T) *Partition {
+		sfile := MustOpenSeriesFile()
+		t.Cleanup(func() { require.NoError(t, sfile.Close(), "closing series file") })
+		p := MustOpenPartition(sfile.SeriesFile)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(p.Path()), "removing partition dir") })
+		require.NoError(t, p.Partition.Close(), "closing partition")
+		require.NoError(t, os.WriteFile(filepath.Join(p.Path(), logName), poison, 0o600), "poisoning log file")
+		return p
+	}
+	// open opens p's directory as a new Partition, returning it, the error
+	// from Open, and the errors it logged.
+	open := func(p *Partition) (*tsi1.Partition, error, *observer.ObservedLogs) {
+		core, logs := observer.New(zap.ErrorLevel)
+		opened := tsi1.NewPartition(p.SeriesFile(), p.Path())
+		opened.WithLogger(zap.New(core))
+		return opened, opened.Open(), logs
+	}
+
+	for _, tc := range []struct {
+		name           string
+		removeManifest bool
+	}{
+		{name: "named by the manifest"},
+		{name: "manifest missing", removeManifest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := poisoned(t)
+			if tc.removeManifest {
+				require.NoError(t, os.Remove(filepath.Join(p.Path(), tsi1.ManifestFileName)), "removing manifest")
+			}
+			badPath := filepath.Join(p.Path(), logName+tsi1.BadFileExt)
+
+			opened, err, logs := open(p)
+			require.NoError(t, err, "opening partition with a log file that cannot be replayed")
+			moved := logs.FilterMessageSnippet(movedMessage).All()
+			require.Len(t, moved, 1, "log lines about the file moved aside")
+			require.Equal(t, zap.ErrorLevel, moved[0].Level, "level of the log line")
+			require.Equal(t, badPath, moved[0].ContextMap()["moved_to"], "destination in the log line")
+			got, err := os.ReadFile(badPath)
+			require.NoError(t, err, "reading the file moved aside")
+			require.Equal(t, poison, got, "contents of the file moved aside")
+
+			_, err = opened.CreateSeriesListIfNotExists(
+				[][]byte{[]byte("cpu")},
+				[]models.Tags{models.NewTags(map[string]string{"region": "east"})},
+				notrack)
+			require.NoError(t, err, "writing a series after the bad log file was moved aside")
+			require.NoError(t, opened.Close(), "closing partition")
+
+			// Nothing fails to replay this time, and the file moved aside stays.
+			opened, err, logs = open(p)
+			require.NoError(t, err, "opening partition again")
+			t.Cleanup(func() { require.NoError(t, opened.Close(), "closing partition") })
+			require.Empty(t, logs.FilterMessageSnippet(movedMessage).All(), "moved a log file aside again")
+			require.FileExists(t, badPath, "file moved aside was removed by a later Open")
+			exists, err := opened.MeasurementExists([]byte("cpu"))
+			require.NoError(t, err, "looking up measurement")
+			require.True(t, exists, "series written after the bad log file was moved aside is lost")
+		})
+	}
+
+	// A file moved aside earlier is not overwritten by the next one.
+	t.Run("earlier bad file kept", func(t *testing.T) {
+		p := poisoned(t)
+		earlier := filepath.Join(p.Path(), logName+tsi1.BadFileExt)
+		require.NoError(t, os.WriteFile(earlier, []byte("earlier"), 0o600), "writing earlier bad file")
+
+		opened, err, _ := open(p)
+		require.NoError(t, err, "opening partition")
+		t.Cleanup(func() { require.NoError(t, opened.Close(), "closing partition") })
+		got, err := os.ReadFile(earlier)
+		require.NoError(t, err, "reading earlier bad file")
+		require.Equal(t, []byte("earlier"), got, "earlier bad file overwritten")
+		got, err = os.ReadFile(filepath.Join(p.Path(), logName+".1"+tsi1.BadFileExt))
+		require.NoError(t, err, "reading the file moved aside")
+		require.Equal(t, poison, got, "contents of the file moved aside")
+	})
+
+	t.Run("cannot be moved", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs directory permissions that stop a rename")
+		}
+		p := poisoned(t)
+		require.NoError(t, os.Chmod(p.Path(), 0o500), "making partition read-only")
+		// Runs before the cleanup that removes the partition directory.
+		t.Cleanup(func() { require.NoError(t, os.Chmod(p.Path(), 0o700), "restoring partition mode") })
+
+		_, err, logs := open(p)
+		require.ErrorIs(t, err, fs.ErrPermission, "Open when the bad log file cannot be moved")
+		require.ErrorContains(t, err, "binary.Uvarint", "Open did not report why the replay failed")
+		stuck := logs.FilterMessageSnippet(stuckMessage).All()
+		require.Len(t, stuck, 1, "log lines about the file that could not be moved")
+		require.Equal(t, zap.ErrorLevel, stuck[0].Level, "level of the log line")
+		got, err := os.ReadFile(filepath.Join(p.Path(), logName))
+		require.NoError(t, err, "reading the log file")
+		require.Equal(t, poison, got, "log file changed although it could not be moved")
 	})
 }
 
@@ -622,10 +893,22 @@ func partitionDirNames(t *testing.T, p *tsi1.Partition) []string {
 	return names
 }
 
+// partitionDirNamesAt is partitionDirNames for a partition directory.
+func partitionDirNamesAt(t *testing.T, path string) []string {
+	t.Helper()
+	names, err := readDirNames(path)
+	require.NoError(t, err)
+	return names
+}
+
 // readPartitionDirNames is partitionDirNames for goroutines other than the
 // test's, which must not fail the test themselves.
 func readPartitionDirNames(p *tsi1.Partition) ([]string, error) {
-	entries, err := os.ReadDir(p.Path())
+	return readDirNames(p.Path())
+}
+
+func readDirNames(path string) ([]string, error) {
+	entries, err := os.ReadDir(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading partition dir: %w", err)
 	}

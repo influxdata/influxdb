@@ -108,6 +108,10 @@ func (f *LogFile) bytes() int {
 }
 
 // Open reads the log from a file and validates all the checksums.
+// errLogFileReplay marks an Open that failed because the file holds an entry
+// that cannot be decoded, as opposed to one that could not be read at all.
+var errLogFileReplay = errors.New("replaying log file")
+
 func (f *LogFile) Open() error {
 	if err := f.open(); err != nil {
 		f.Close()
@@ -156,7 +160,7 @@ func (f *LogFile) open() error {
 		if err := e.UnmarshalBinary(buf); errors.Is(err, io.ErrShortBuffer) || errors.Is(err, ErrLogEntryChecksumMismatch) {
 			break
 		} else if err != nil {
-			return fmt.Errorf("%q: %w", f.path, err)
+			return fmt.Errorf("%q: %w: %w", f.path, errLogFileReplay, err)
 		}
 
 		// Execute entry against in-memory index.

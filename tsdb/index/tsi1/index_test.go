@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -212,23 +211,20 @@ func TestIndex_DropMeasurement(t *testing.T) {
 	})
 }
 
+// TestIndex_OpenFail checks that an index one of whose partitions cannot be
+// opened closes the partitions it did open. A manifest that cannot be parsed
+// is what stops the partition: a log file that cannot be replayed no longer
+// does, see TestPartition_Open_MovesAsideBadLogFile.
 func TestIndex_OpenFail(t *testing.T) {
 	idx := NewDefaultIndex()
 	require.NoError(t, idx.Open())
-	idx.Index.Close()
+	require.NoError(t, idx.Index.Close())
 	// mess up the index:
-	tslPath := path.Join(idx.Index.Path(), "3", "L0-00000001.tsl")
-	tslFile, err := os.OpenFile(tslPath, os.O_RDWR, 0666)
-	require.NoError(t, err)
-	require.NoError(t, tslFile.Truncate(0))
-	// write poisonous TSL file - first byte doesn't matter, remaining bytes are an invalid uvarint
-	_, err = tslFile.Write([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
-	require.NoError(t, err)
-	require.NoError(t, tslFile.Close())
+	manifestPath := filepath.Join(idx.Index.Path(), "3", tsi1.ManifestFileName)
+	require.NoError(t, os.WriteFile(manifestPath, []byte("not a manifest"), 0o666))
 	idx.Index = tsi1.NewIndex(idx.SeriesFile.SeriesFile, "db0", tsi1.WithPath(idx.Index.Path()))
-	err = idx.Index.Open()
+	err := idx.Index.Open()
 	require.Error(t, err, "expected an error on opening the index")
-	require.Contains(t, err.Error(), ".tsl\": parsing binary-encoded uint64 value failed; binary.Uvarint() returned -11")
 	// ensure each partition is closed:
 	for i := 0; i < int(idx.Index.PartitionN); i++ {
 		assert.Equal(t, idx.Index.PartitionAt(i).FileN(), 0)
