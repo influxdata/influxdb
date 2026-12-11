@@ -1,11 +1,13 @@
-// Package redact marks struct fields that hold secrets, so code that prints,
+// Package redact finds struct fields that hold secrets, so code that prints,
 // logs or serves a struct can leave them out.
 //
-// Tag a field with redact to mark it secret:
+// Tag a field sensitive to mark it secret:
 //
-//	SharedSecret string `toml:"shared-secret" redact:""`
+//	SharedSecret string `toml:"shared-secret" sensitive:"true"`
 //
-// Tagging a struct field marks everything under it.
+// "true" is the only value the tag takes; anything else panics, so a value
+// such as "false" cannot read as one thing and do another. Tagging a struct
+// field marks everything under it.
 //
 // The package only finds the marked fields; leaving them out is up to the
 // caller, which knows its output format. [Paths] lists them as dotted paths in
@@ -18,12 +20,13 @@
 package redact
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 )
 
-// Tag is the struct tag key that marks a field secret. Its value is ignored.
-const Tag = "redact"
+// Tag is the struct tag key that marks a field secret, as Tag:"true".
+const Tag = "sensitive"
 
 // Set holds the dotted paths of secret fields, such as "http.shared-secret".
 type Set map[string]struct{}
@@ -112,7 +115,10 @@ func (s Set) collect(t reflect.Type, prefix, nameTag string, active map[reflect.
 		}
 
 		path := join(prefix, name)
-		if _, ok := f.Tag.Lookup(Tag); ok {
+		if v, ok := f.Tag.Lookup(Tag); ok {
+			if v != "true" {
+				panic(fmt.Sprintf(`redact: %v.%s has tag %s:%q; the only value it takes is "true"`, t, f.Name, Tag, v))
+			}
 			s[path] = struct{}{}
 			continue
 		}

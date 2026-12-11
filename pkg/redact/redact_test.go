@@ -9,7 +9,7 @@ import (
 )
 
 type Embedded struct {
-	EmbeddedSecret string `toml:"embedded-secret" json:"embeddedSecret" redact:""`
+	EmbeddedSecret string `toml:"embedded-secret" json:"embeddedSecret" sensitive:"true"`
 }
 
 type Credentials struct {
@@ -18,20 +18,20 @@ type Credentials struct {
 
 type Input struct {
 	Name     string `toml:"name" json:"name"`
-	Password string `toml:"password" json:"password" redact:""`
+	Password string `toml:"password" json:"password" sensitive:"true"`
 }
 
 type Section struct {
 	Embedded
-	SharedSecret string       `toml:"shared-secret" json:"sharedSecret" redact:""`
-	Creds        *Credentials `toml:"creds" json:"creds" redact:""`
-	Skipped      string       `toml:"-" json:"-" redact:""`
-	Untagged     string       `redact:""`
+	SharedSecret string       `toml:"shared-secret" json:"sharedSecret" sensitive:"true"`
+	Creds        *Credentials `toml:"creds" json:"creds" sensitive:"true"`
+	Skipped      string       `toml:"-" json:"-" sensitive:"true"`
+	Untagged     string       `sensitive:"true"`
 	Plain        string       `toml:"plain" json:"plain"`
 }
 
 type Config struct {
-	LicenseKey string   `toml:"license-key" json:"licenseKey" redact:""`
+	LicenseKey string   `toml:"license-key" json:"licenseKey" sensitive:"true"`
 	Section    *Section `toml:"section" json:"section"`
 	Inputs     []Input  `toml:"input" json:"inputs"`
 }
@@ -92,4 +92,20 @@ func TestSet_Prune(t *testing.T) {
 		"section": map[string]any{"plain": "kept"},
 		"inputs":  []any{map[string]any{"name": "a"}},
 	}, m)
+}
+
+// Only "true" is accepted, so a tag cannot read as one thing and do another.
+func TestPaths_InvalidValue(t *testing.T) {
+	type False struct {
+		Secret string `toml:"secret" sensitive:"false"`
+	}
+	type Empty struct {
+		Secret string `toml:"secret" sensitive:""`
+	}
+	require.PanicsWithValue(t,
+		`redact: redact_test.False.Secret has tag sensitive:"false"; the only value it takes is "true"`,
+		func() { redact.Paths(False{}, "toml") })
+	require.PanicsWithValue(t,
+		`redact: redact_test.Empty.Secret has tag sensitive:""; the only value it takes is "true"`,
+		func() { redact.Paths(Empty{}, "toml") })
 }
