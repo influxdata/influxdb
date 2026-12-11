@@ -118,7 +118,12 @@ func (c Config) Diagnostics() (*diagnostics.Diagnostics, error) {
 		}), nil
 	}
 
-	return diagnostics.RowFromMap(map[string]interface{}{
+	return diagnostics.RowFromMap(c.diagnosticsMap()), nil
+}
+
+// diagnosticsMap returns the diagnostics of an enabled c, keyed by column.
+func (c Config) diagnosticsMap() map[string]any {
+	return map[string]any{
 		"enabled":                    true,
 		"bind-address":               c.BindAddress,
 		"https-enabled":              c.HTTPSEnabled,
@@ -128,7 +133,7 @@ func (c Config) Diagnostics() (*diagnostics.Diagnostics, error) {
 		"max-connection-limit":       c.MaxConnectionLimit,
 		"access-log-path":            c.AccessLogPath,
 		"flux-enabled":               c.FluxEnabled,
-	}), nil
+	}
 }
 
 // StatusFilter will check if an http status code matches a certain pattern.
