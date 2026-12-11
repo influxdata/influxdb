@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+	"github.com/influxdata/influxdb/pkg/redact"
 	th "github.com/influxdata/influxdb/pkg/testing/helper"
 	"github.com/influxdata/influxdb/pkg/tlsconfig"
 	"github.com/influxdata/influxdb/services/httpd"
@@ -255,4 +256,9 @@ access-log-status-filters = ["4xxx"]
 			t.Errorf("%d. config parsing error was not correct: got=%q want=%q", i, got, want)
 		}
 	}
+}
+
+// TestConfig_RedactedPaths pins which [http] settings are secret.
+func TestConfig_RedactedPaths(t *testing.T) {
+	require.Equal(t, redact.Set{"shared-secret": {}}, redact.Paths(httpd.Config{}, "toml"))
 }
