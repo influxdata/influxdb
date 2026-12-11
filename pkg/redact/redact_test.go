@@ -1,0 +1,95 @@
+package redact_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/influxdata/influxdb/pkg/redact"
+	"github.com/stretchr/testify/require"
+)
+
+type Embedded struct {
+	EmbeddedSecret string `toml:"embedded-secret" json:"embeddedSecret" redact:""`
+}
+
+type Credentials struct {
+	Token string `toml:"token" json:"token"`
+}
+
+type Input struct {
+	Name     string `toml:"name" json:"name"`
+	Password string `toml:"password" json:"password" redact:""`
+}
+
+type Section struct {
+	Embedded
+	SharedSecret string       `toml:"shared-secret" json:"sharedSecret" redact:""`
+	Creds        *Credentials `toml:"creds" json:"creds" redact:""`
+	Skipped      string       `toml:"-" json:"-" redact:""`
+	Untagged     string       `redact:""`
+	Plain        string       `toml:"plain" json:"plain"`
+}
+
+type Config struct {
+	LicenseKey string   `toml:"license-key" json:"licenseKey" redact:""`
+	Section    *Section `toml:"section" json:"section"`
+	Inputs     []Input  `toml:"input" json:"inputs"`
+}
+
+func TestPaths(t *testing.T) {
+	exp := redact.Set{
+		"license-key":             {},
+		"section.embedded-secret": {},
+		"section.shared-secret":   {},
+		"section.creds":           {},
+		"section.Untagged":        {},
+		"input.password":          {},
+	}
+	require.Equal(t, exp, redact.Paths(Config{}, "toml"))
+	// A pointer gives the same paths as the value.
+	require.Equal(t, exp, redact.Paths(&Config{}, "toml"))
+
+	// The naming follows the tag key asked for.
+	require.Equal(t, redact.Set{
+		"licenseKey":             {},
+		"section.embeddedSecret": {},
+		"section.sharedSecret":   {},
+		"section.creds":          {},
+		"section.Untagged":       {},
+		"inputs.password":        {},
+	}, redact.Paths(Config{}, "json"))
+}
+
+func TestSet_Has(t *testing.T) {
+	s := redact.Paths(Config{}, "toml")
+	require.True(t, s.Has("license-key"))
+	// Everything under a secret section is secret.
+	require.True(t, s.Has("section.creds.token"))
+	require.False(t, s.Has("section.plain"))
+	require.False(t, s.Has("section"))
+}
+
+func TestSet_Prune(t *testing.T) {
+	cfg := Config{
+		LicenseKey: "lic",
+		Section: &Section{
+			Embedded:     Embedded{EmbeddedSecret: "emb"},
+			SharedSecret: "s3cr3t",
+			Creds:        &Credentials{Token: "tok"},
+			Untagged:     "u",
+			Plain:        "kept",
+		},
+		Inputs: []Input{{Name: "a", Password: "pw"}},
+	}
+	b, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(b, &m))
+
+	redact.Paths(cfg, "json").Prune(m)
+
+	require.Equal(t, map[string]any{
+		"section": map[string]any{"plain": "kept"},
+		"inputs":  []any{map[string]any{"name": "a"}},
+	}, m)
+}

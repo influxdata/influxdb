@@ -59,7 +59,7 @@ type Config struct {
 	HTTPSClientCA           *tlsconfig.CAConfig     `toml:"https-client-ca"`
 	MaxRowLimit             int                     `toml:"max-row-limit"`
 	MaxConnectionLimit      int                     `toml:"max-connection-limit"`
-	SharedSecret            string                  `toml:"shared-secret"`
+	SharedSecret            string                  `toml:"shared-secret" redact:""`
 	Realm                   string                  `toml:"realm"`
 	UnixSocketEnabled       bool                    `toml:"unix-socket-enabled"`
 	UnixSocketGroup         *toml.Group             `toml:"unix-socket-group"`
