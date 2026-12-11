@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1442,6 +1445,63 @@ func TestEngine_DeleteSeriesRange_MultiTSMLocking(t *testing.T) {
 			elem, err = iter.Next()
 			require.NoError(t, err)
 			require.Equal(t, uint64(0), elem.SeriesID, "got an undeleted series id, but series should be dropped from index")
+		})
+	}
+}
+
+// TestEngine_DeleteSeriesRangeWithPredicate_Cancel checks that a delete whose
+// context is cancelled stops between batches: it returns the cancellation
+// cause, the batches it had applied stay deleted, the series after them are
+// untouched, and running the delete again finishes it.
+func TestEngine_DeleteSeriesRangeWithPredicate_Cancel(t *testing.T) {
+	hosts := []string{"A", "B", "C", "D", "E", "F"}
+	// The delete is cancelled while it looks at this series. The batch before
+	// it is the step in progress, so that one is still applied.
+	const cancelAt = 3
+	var seriesKeys [][]byte
+	var fileKeys []string
+	var points []models.Point
+	for _, host := range hosts {
+		seriesKeys = append(seriesKeys, []byte("cpu,host="+host))
+		fileKeys = append(fileKeys, tsm1.SeriesFieldKey("cpu,host="+host, "value"))
+		points = append(points, MustParsePointString("cpu,host="+host+" value=1.1 1000000000"))
+	}
+
+	for _, index := range tsdb.RegisteredIndexes() {
+		t.Run(index, func(t *testing.T) {
+			e, err := NewEngine(t, index)
+			require.NoError(t, err, "creating engine")
+			// mock the planner so compactions don't run during the test
+			e.CompactionPlan = &mockPlanner{}
+			require.NoError(t, e.Open(context.Background()), "opening engine")
+			t.Cleanup(func() { require.NoError(t, e.Close(), "closing engine") })
+
+			require.NoError(t, e.writePoints(points...), "writing points")
+			require.NoError(t, e.WriteSnapshot(), "writing snapshot")
+			require.ElementsMatch(t, fileKeys, slices.Collect(maps.Keys(e.FileStore.Keys())), "series before the delete")
+
+			errStop := errors.New("stop deleting")
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			// A different time range for every series makes each one its own batch.
+			var seen int64
+			predicate := func(name []byte, tags models.Tags) (int64, int64, bool) {
+				if seen == cancelAt {
+					cancel(errStop)
+				}
+				seen++
+				return math.MinInt64 + seen, math.MaxInt64, true
+			}
+
+			err = e.DeleteSeriesRangeWithPredicate(ctx, &seriesIterator{keys: seriesKeys}, predicate)
+			require.ErrorIs(t, err, errStop, "cancelled delete")
+			require.EqualValues(t, cancelAt+1, seen, "series examined before the delete stopped")
+			require.ElementsMatch(t, fileKeys[cancelAt:], slices.Collect(maps.Keys(e.FileStore.Keys())),
+				"series after the cancelled delete")
+
+			err = e.DeleteSeriesRange(context.Background(), &seriesIterator{keys: seriesKeys[cancelAt:]}, math.MinInt64, math.MaxInt64)
+			require.NoError(t, err, "finishing the delete")
+			require.Empty(t, e.FileStore.Keys(), "series after the delete was finished")
 		})
 	}
 }

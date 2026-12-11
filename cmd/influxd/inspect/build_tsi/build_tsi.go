@@ -1,6 +1,7 @@
 package build_tsi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -489,7 +490,9 @@ func IndexShard(sfile *tsdb.SeriesFile, dataDir, walDir string, maxLogFileSize i
 	// Attempt to compact the index & wait for all compactions to complete.
 	log.Debug("compacting index")
 	tsiIndex.Compact()
-	tsiIndex.Wait()
+	if err := tsiIndex.Wait(context.Background()); err != nil {
+		return errors.Join(fmt.Errorf("waiting for index compactions in %s: %w", tmpPath, err), tsiIndex.Close())
+	}
 
 	// Close TSI index.
 	log.Debug("Closing tsi index")
@@ -506,7 +509,9 @@ func IndexShard(sfile *tsdb.SeriesFile, dataDir, walDir string, maxLogFileSize i
 		return err
 	}
 	compactingIndex.Compact()
-	compactingIndex.Wait()
+	if err := compactingIndex.Wait(context.Background()); err != nil {
+		return errors.Join(fmt.Errorf("waiting for index compactions in %s: %w", tmpPath, err), compactingIndex.Close())
+	}
 	log.Debug("re-closing tsi index")
 	if err := compactingIndex.Close(); err != nil {
 		return err
