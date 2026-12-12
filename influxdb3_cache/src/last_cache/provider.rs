@@ -286,7 +286,7 @@ impl LastCacheProvider {
     /// Write the contents from a wal file into the cache by iterating over its database and table batches
     /// to find entries that belong in the cache.
     ///
-    /// Only if rows are newer than the latest entry in the cache will they be entered.
+    /// Rows are entered in timestamp order within each cache, including backfilled data.
     pub fn write_wal_contents_to_cache(&self, wal_contents: &WalContents) {
         let mut cache_map = self.cache_map.write();
         for op in &wal_contents.ops {

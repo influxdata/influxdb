@@ -21,7 +21,6 @@ use influxdb3_catalog::catalog::legacy;
 use influxdb3_catalog::catalog::{LastCacheSize, LastCacheTtl, TIME_COLUMN_NAME, TableDefinition};
 use influxdb3_id::ColumnId;
 use influxdb3_wal::{Field, FieldData, Row};
-use iox_time::Time;
 use schema::{InfluxColumnType, InfluxFieldType};
 
 use super::Error;
@@ -441,9 +440,10 @@ impl ExtendedLastCacheState<'_> {
             .state
             .as_store()
             .expect("should only be calling to_record_batch when using a store");
-        // Determine the number of elements that have not expired up front, so that the value used
+        // Determine the rows that have not expired up front, so that the value used
         // is consistent in the chain of methods used to produce record batches below:
-        let n_non_expired = store.len();
+        let visible_rows = store.visible_indices();
+        let row_count = visible_rows.len();
         let extended: Option<Vec<ArrayRef>> = if self.key_column_values.is_empty() {
             None
         } else {
@@ -453,28 +453,28 @@ impl ExtendedLastCacheState<'_> {
                     .map(|value| match value {
                         KeyValue::String(v) => {
                             let mut builder = StringBuilder::new();
-                            for _ in 0..n_non_expired {
+                            for _ in 0..row_count {
                                 builder.append_value(v);
                             }
                             Arc::new(builder.finish()) as ArrayRef
                         }
                         KeyValue::Int(v) => {
                             let mut builder = Int64Builder::new();
-                            for _ in 0..n_non_expired {
+                            for _ in 0..row_count {
                                 builder.append_value(*v);
                             }
                             Arc::new(builder.finish()) as ArrayRef
                         }
                         KeyValue::UInt(v) => {
                             let mut builder = UInt64Builder::new();
-                            for _ in 0..n_non_expired {
+                            for _ in 0..row_count {
                                 builder.append_value(*v);
                             }
                             Arc::new(builder.finish()) as ArrayRef
                         }
                         KeyValue::Bool(v) => {
                             let mut builder = BooleanBuilder::new();
-                            for _ in 0..n_non_expired {
+                            for _ in 0..row_count {
                                 builder.append_value(*v);
                             }
                             Arc::new(builder.finish()) as ArrayRef
@@ -483,7 +483,7 @@ impl ExtendedLastCacheState<'_> {
                     .collect(),
             )
         };
-        store.to_record_batch(table_def, schema, extended, n_non_expired)
+        store.to_record_batch(table_def, schema, extended, &visible_rows)
     }
 }
 
@@ -698,10 +698,6 @@ pub(crate) struct LastCacheStore {
     pub(crate) count: usize,
     /// Time-to-live (TTL) for values in the cache
     pub(crate) ttl: Duration,
-    /// The timestamp of the last [`Row`] that was pushed into this store from the buffer.
-    ///
-    /// This is used to ignore rows that are received with older timestamps.
-    pub(crate) last_time: Time,
 }
 
 impl LastCacheStore {
@@ -742,17 +738,20 @@ impl LastCacheStore {
             instants: VecDeque::with_capacity(count),
             count,
             ttl,
-            last_time: Time::from_timestamp_nanos(0),
             value_column_ids,
         }
     }
 
-    /// Get the number of values in the cache that have not expired past the TTL.
-    fn len(&self) -> usize {
+    /// Indices of rows that have not expired past the TTL.
+    ///
+    /// Rows are ordered by event timestamp, not insertion time, so unexpired
+    /// rows are not necessarily a prefix of the store.
+    fn visible_indices(&self) -> Vec<usize> {
         self.instants
             .iter()
-            .filter(|i| i.elapsed() < self.ttl)
-            .count()
+            .enumerate()
+            .filter_map(|(index, instant)| (instant.elapsed() < self.ttl).then_some(index))
+            .collect()
     }
 
     /// Check if the cache is empty
@@ -760,62 +759,86 @@ impl LastCacheStore {
         self.instants.is_empty()
     }
 
+    fn times(&self) -> &VecDeque<i64> {
+        self.cache
+            .values()
+            .find_map(|column| match &column.data {
+                CacheColumnData::Time(times) => Some(times),
+                _ => None,
+            })
+            .expect("last cache always contains a time column")
+    }
+
+    /// Find where `time` belongs in the timestamp-descending store, and
+    /// whether an existing row already has that timestamp.
+    fn insertion_index(&self, time: i64) -> (usize, bool) {
+        let times = self.times();
+        let mut index = 0;
+        while index < times.len() && times[index] > time {
+            index += 1;
+        }
+        (index, times.get(index) == Some(&time))
+    }
+
     /// Push a [`Row`] from the buffer into this cache
     ///
-    /// If new fields were added to the [`LastCacheStore`] by this push, the return will be a
-    /// list of those field's name and arrow [`DataType`], and `None` otherwise.
+    /// Rows are stored in descending timestamp order so backfilled points can
+    /// occupy their correct position among the last N values. A row whose
+    /// timestamp already exists replaces that row: rows in a cache store are
+    /// uniquely identified by their key columns and timestamp.
     fn push(&mut self, row: &Row) {
-        if row.time <= self.last_time.timestamp_nanos() {
-            return;
-        }
+        let (index, replace) = self.insertion_index(row.time);
+        let physical_rows = self.instants.len();
         let mut seen = HashSet::<ColumnId>::new();
-        match self.value_column_ids {
-            Some(_) => {
-                for field in row.fields.iter() {
-                    seen.insert(field.id);
-                    if let Some(c) = self.cache.get_mut(&field.id) {
-                        c.push(&field.value);
-                    }
+
+        for field in row.fields.iter() {
+            seen.insert(field.id);
+            if let Some(col) = self.cache.get_mut(&field.id) {
+                if replace {
+                    col.replace(index, &field.value);
+                } else {
+                    col.insert(index, &field.value);
                 }
-            }
-            None => {
-                // Check the length before any rows are added to ensure that the correct amount
-                // of nulls are back-filled when new fields/columns are added:
-                let starting_cache_size = self.len();
-                for field in row.fields.iter() {
-                    seen.insert(field.id);
-                    if let Some(col) = self.cache.get_mut(&field.id) {
-                        // In this case, the field already has an entry in the cache, so just push:
-                        col.push(&field.value);
-                    } else if !self.key_column_ids.contains(&field.id) {
-                        // In this case, there is not an entry for the field in the cache, so if the
-                        // value is not one of the key columns, then it is a new field being added.
-                        let col = self.cache.entry(field.id).or_insert_with(|| {
-                            CacheColumn::new(data_type_from_buffer_field(field), self.count)
-                        });
-                        // Back-fill the new cache entry with nulls, then push the new value:
-                        for _ in 0..starting_cache_size {
-                            col.push_null();
-                        }
-                        col.push(&field.value);
+            } else if !self.key_column_ids.contains(&field.id) && self.value_column_ids.is_none() {
+                // A newly encountered field in an accept-new cache. Backfill it
+                // for every row already physically present so all columns stay
+                // aligned, then insert or replace this row's value.
+                let col = self.cache.entry(field.id).or_insert_with(|| {
+                    let mut col = CacheColumn::new(data_type_from_buffer_field(field), self.count);
+                    for _ in 0..physical_rows {
+                        col.push_null();
                     }
-                    // There is no else block, because the only alternative would be that this is a
-                    // key column, which we ignore.
+                    col
+                });
+                if replace {
+                    col.replace(index, &field.value);
+                } else {
+                    col.insert(index, &field.value);
                 }
             }
         }
-        // Need to check for columns not seen in the buffered row data, to push nulls into
-        // those respective cache entries.
+
+        // Columns absent from the incoming row are null for that row. This is
+        // true both for new rows and replacements: the cache reflects what the
+        // write provided, and line protocol cannot explicitly null a field.
         for (id, column) in self.cache.iter_mut() {
             if !seen.contains(id) {
-                column.push_null();
+                if replace {
+                    column.replace_null(index);
+                } else {
+                    column.insert_null(index);
+                }
             }
         }
-        self.instants.push_front(Instant::now());
-        if self.instants.len() > self.count {
-            self.instants.truncate(self.count);
+
+        if replace {
+            self.instants[index] = Instant::now();
+        } else {
+            self.instants.insert(index, Instant::now());
+            if self.instants.len() > self.count {
+                self.instants.truncate(self.count);
+            }
         }
-        self.last_time = Time::from_timestamp_nanos(row.time);
     }
 
     /// Convert the contents of this cache into a arrow [`RecordBatch`]
@@ -825,15 +848,15 @@ impl LastCacheStore {
     /// included in the outputted batches, as the [`LastCacheStore`] only holds the field columns
     /// for the cache.
     ///
-    /// Accepts an `n_non_expired` argument to indicate the number of non-expired elements in the
-    /// store. This is passed in vs. calling `self.len()`, since that is already invoked in the
+    /// Accepts the indices of rows that have not expired. This is passed in vs.
+    /// calling `self.visible_indices()`, since that is already invoked in the
     /// calling function, and calling it here _could_ produce a different result.
     fn to_record_batch(
         &self,
         table_def: &legacy::TableDefinition,
         schema: ArrowSchemaRef,
         extended: Option<Vec<ArrayRef>>,
-        n_non_expired: usize,
+        visible_rows: &[usize],
     ) -> Result<RecordBatch, ArrowError> {
         let mut arrays = extended.unwrap_or_default();
         match self.value_column_ids {
@@ -841,7 +864,7 @@ impl LastCacheStore {
                 arrays.extend(
                     self.cache
                         .iter()
-                        .map(|(_, col)| col.data.as_array(n_non_expired)),
+                        .map(|(_, col)| col.data.as_array(visible_rows)),
                 );
             }
             None => {
@@ -859,8 +882,8 @@ impl LastCacheStore {
                         continue;
                     }
                     arrays.push(self.cache.get(&id).map_or_else(
-                        || new_null_array(field.data_type(), n_non_expired),
-                        |c| c.data.as_array(n_non_expired),
+                        || new_null_array(field.data_type(), visible_rows.len()),
+                        |c| c.data.as_array(visible_rows),
                     ));
                 }
             }
@@ -872,17 +895,24 @@ impl LastCacheStore {
     ///
     /// Returns whether or not the store is empty after expired entries are removed.
     fn remove_expired(&mut self) -> bool {
-        // scan from right to find first non-expired entry:
-        match self.instants.iter().rposition(|i| i.elapsed() < self.ttl) {
-            Some(last_unexpired_position) => self.instants.truncate(last_unexpired_position + 1),
-            None => self.instants.clear(),
+        let keep = self
+            .instants
+            .iter()
+            .map(|instant| instant.elapsed() < self.ttl)
+            .collect::<Vec<_>>();
+        if keep.iter().all(|keep| *keep) {
+            return self.is_empty();
         }
-        self.cache
-            .iter_mut()
-            .for_each(|(_, c)| c.truncate(self.instants.len()));
-        // reset the last_time if TTL evicts everything from the cache
-        if self.is_empty() {
-            self.last_time = Time::from_timestamp_nanos(0);
+
+        let mut instants = VecDeque::with_capacity(self.instants.len());
+        for (index, instant) in self.instants.iter().enumerate() {
+            if keep[index] {
+                instants.push_back(*instant);
+            }
+        }
+        self.instants = instants;
+        for column in self.cache.values_mut() {
+            column.retain_rows(&keep);
         }
         self.is_empty()
     }
@@ -951,14 +981,6 @@ impl CacheColumn {
         }
     }
 
-    /// Push [`FieldData`] from the buffer into this column
-    pub(crate) fn push(&mut self, field_data: &FieldData) {
-        self.data.push_front(field_data);
-        if self.data.len() > self.size {
-            self.data.truncate(self.size);
-        }
-    }
-
     pub(crate) fn push_null(&mut self) {
         self.data.push_front_null();
         if self.data.len() > self.size {
@@ -966,9 +988,30 @@ impl CacheColumn {
         }
     }
 
-    /// Truncate the [`CacheColumn`]. This is useful for evicting expired entries.
-    fn truncate(&mut self, len: usize) {
-        self.data.truncate(len);
+    fn insert(&mut self, index: usize, field_data: &FieldData) {
+        self.data.insert(index, field_data);
+        if self.data.len() > self.size {
+            self.data.truncate(self.size);
+        }
+    }
+
+    fn insert_null(&mut self, index: usize) {
+        self.data.insert_null(index);
+        if self.data.len() > self.size {
+            self.data.truncate(self.size);
+        }
+    }
+
+    fn replace(&mut self, index: usize, field_data: &FieldData) {
+        self.data.replace(index, field_data);
+    }
+
+    fn replace_null(&mut self, index: usize) {
+        self.data.replace_null(index);
+    }
+
+    fn retain_rows(&mut self, keep: &[bool]) {
+        self.data.retain_rows(keep);
     }
 }
 
@@ -1013,24 +1056,6 @@ impl CacheColumnData {
         }
     }
 
-    /// Push a new element into the [`CacheColumn`]
-    fn push_front(&mut self, field_data: &FieldData) {
-        match (field_data, self) {
-            (FieldData::Timestamp(val), CacheColumnData::Time(buf)) => buf.push_front(*val),
-            (FieldData::Tag(val), CacheColumnData::Tag(buf)) => {
-                buf.push_front(Some(val.to_owned()))
-            }
-            (FieldData::String(val), CacheColumnData::String(buf)) => {
-                buf.push_front(Some(val.to_owned()))
-            }
-            (FieldData::Integer(val), CacheColumnData::I64(buf)) => buf.push_front(Some(*val)),
-            (FieldData::UInteger(val), CacheColumnData::U64(buf)) => buf.push_front(Some(*val)),
-            (FieldData::Float(val), CacheColumnData::F64(buf)) => buf.push_front(Some(*val)),
-            (FieldData::Boolean(val), CacheColumnData::Bool(buf)) => buf.push_front(Some(*val)),
-            data => panic!("invalid field data for cache column: {data:#?}"),
-        }
-    }
-
     fn push_front_null(&mut self) {
         match self {
             CacheColumnData::I64(buf) => buf.push_front(None),
@@ -1043,67 +1068,156 @@ impl CacheColumnData {
         }
     }
 
+    fn insert(&mut self, index: usize, field_data: &FieldData) {
+        match (field_data, self) {
+            (FieldData::Timestamp(val), CacheColumnData::Time(buf)) => buf.insert(index, *val),
+            (FieldData::Tag(val), CacheColumnData::Tag(buf)) => {
+                buf.insert(index, Some(val.to_owned()))
+            }
+            (FieldData::String(val), CacheColumnData::String(buf)) => {
+                buf.insert(index, Some(val.to_owned()))
+            }
+            (FieldData::Integer(val), CacheColumnData::I64(buf)) => buf.insert(index, Some(*val)),
+            (FieldData::UInteger(val), CacheColumnData::U64(buf)) => buf.insert(index, Some(*val)),
+            (FieldData::Float(val), CacheColumnData::F64(buf)) => buf.insert(index, Some(*val)),
+            (FieldData::Boolean(val), CacheColumnData::Bool(buf)) => buf.insert(index, Some(*val)),
+            data => panic!("invalid field data for cache column: {data:#?}"),
+        }
+    }
+
+    fn insert_null(&mut self, index: usize) {
+        match self {
+            CacheColumnData::I64(buf) => buf.insert(index, None),
+            CacheColumnData::U64(buf) => buf.insert(index, None),
+            CacheColumnData::F64(buf) => buf.insert(index, None),
+            CacheColumnData::String(buf) => buf.insert(index, None),
+            CacheColumnData::Bool(buf) => buf.insert(index, None),
+            CacheColumnData::Tag(buf) => buf.insert(index, None),
+            CacheColumnData::Time(_) => panic!("inserted null value to time column in cache"),
+        }
+    }
+
+    fn replace(&mut self, index: usize, field_data: &FieldData) {
+        match (field_data, self) {
+            (FieldData::Timestamp(val), CacheColumnData::Time(buf)) => buf[index] = *val,
+            (FieldData::Tag(val), CacheColumnData::Tag(buf)) => buf[index] = Some(val.to_owned()),
+            (FieldData::String(val), CacheColumnData::String(buf)) => {
+                buf[index] = Some(val.to_owned())
+            }
+            (FieldData::Integer(val), CacheColumnData::I64(buf)) => buf[index] = Some(*val),
+            (FieldData::UInteger(val), CacheColumnData::U64(buf)) => buf[index] = Some(*val),
+            (FieldData::Float(val), CacheColumnData::F64(buf)) => buf[index] = Some(*val),
+            (FieldData::Boolean(val), CacheColumnData::Bool(buf)) => buf[index] = Some(*val),
+            data => panic!("invalid field data for cache column: {data:#?}"),
+        }
+    }
+
+    fn replace_null(&mut self, index: usize) {
+        match self {
+            CacheColumnData::I64(buf) => buf[index] = None,
+            CacheColumnData::U64(buf) => buf[index] = None,
+            CacheColumnData::F64(buf) => buf[index] = None,
+            CacheColumnData::String(buf) => buf[index] = None,
+            CacheColumnData::Bool(buf) => buf[index] = None,
+            CacheColumnData::Tag(buf) => buf[index] = None,
+            CacheColumnData::Time(_) => panic!("replaced time value with null in cache"),
+        }
+    }
+
+    fn retain_rows(&mut self, keep: &[bool]) {
+        fn retain<T: Clone>(buf: &mut VecDeque<T>, keep: &[bool]) {
+            let mut retained = VecDeque::with_capacity(buf.len());
+            for (index, value) in buf.iter().enumerate() {
+                if keep[index] {
+                    retained.push_back(value.clone());
+                }
+            }
+            *buf = retained;
+        }
+        match self {
+            CacheColumnData::I64(buf) => retain(buf, keep),
+            CacheColumnData::U64(buf) => retain(buf, keep),
+            CacheColumnData::F64(buf) => retain(buf, keep),
+            CacheColumnData::String(buf) => retain(buf, keep),
+            CacheColumnData::Bool(buf) => retain(buf, keep),
+            CacheColumnData::Tag(buf) => retain(buf, keep),
+            CacheColumnData::Time(buf) => retain(buf, keep),
+        }
+    }
+
     /// Produce an arrow [`ArrayRef`] from this column for the sake of producing [`RecordBatch`]es
     ///
     /// Accepts `n_non_expired` to indicate how many of the first elements in the column buffer to
     /// take, i.e., those that have not yet expired. That value is determined externally by the
     /// [`LastCacheStore`] that tracks TTL.
-    fn as_array(&self, n_non_expired: usize) -> ArrayRef {
+    fn as_array(&self, indices: &[usize]) -> ArrayRef {
         match self {
             CacheColumnData::I64(buf) => {
                 let mut b = Int64Builder::new();
-                buf.iter().take(n_non_expired).for_each(|val| match val {
-                    Some(v) => b.append_value(*v),
-                    None => b.append_null(),
-                });
+                for index in indices {
+                    match buf[*index] {
+                        Some(v) => b.append_value(v),
+                        None => b.append_null(),
+                    }
+                }
                 Arc::new(b.finish())
             }
             CacheColumnData::U64(buf) => {
                 let mut b = UInt64Builder::new();
-                buf.iter().take(n_non_expired).for_each(|val| match val {
-                    Some(v) => b.append_value(*v),
-                    None => b.append_null(),
-                });
+                for index in indices {
+                    match buf[*index] {
+                        Some(v) => b.append_value(v),
+                        None => b.append_null(),
+                    }
+                }
                 Arc::new(b.finish())
             }
             CacheColumnData::F64(buf) => {
                 let mut b = Float64Builder::new();
-                buf.iter().take(n_non_expired).for_each(|val| match val {
-                    Some(v) => b.append_value(*v),
-                    None => b.append_null(),
-                });
+                for index in indices {
+                    match buf[*index] {
+                        Some(v) => b.append_value(v),
+                        None => b.append_null(),
+                    }
+                }
                 Arc::new(b.finish())
             }
             CacheColumnData::String(buf) => {
                 let mut b = StringBuilder::new();
-                buf.iter().take(n_non_expired).for_each(|val| match val {
-                    Some(v) => b.append_value(v),
-                    None => b.append_null(),
-                });
+                for index in indices {
+                    match &buf[*index] {
+                        Some(v) => b.append_value(v),
+                        None => b.append_null(),
+                    }
+                }
                 Arc::new(b.finish())
             }
             CacheColumnData::Bool(buf) => {
                 let mut b = BooleanBuilder::new();
-                buf.iter().take(n_non_expired).for_each(|val| match val {
-                    Some(v) => b.append_value(*v),
-                    None => b.append_null(),
-                });
+                for index in indices {
+                    match buf[*index] {
+                        Some(v) => b.append_value(v),
+                        None => b.append_null(),
+                    }
+                }
                 Arc::new(b.finish())
             }
             CacheColumnData::Tag(buf) => {
                 let mut b: GenericByteDictionaryBuilder<Int32Type, GenericStringType<i32>> =
                     StringDictionaryBuilder::new();
-                buf.iter().take(n_non_expired).for_each(|val| match val {
-                    Some(v) => b.append_value(v),
-                    None => b.append_null(),
-                });
+                for index in indices {
+                    match &buf[*index] {
+                        Some(v) => b.append_value(v),
+                        None => b.append_null(),
+                    }
+                }
                 Arc::new(b.finish())
             }
             CacheColumnData::Time(buf) => {
                 let mut b = TimestampNanosecondBuilder::new();
-                buf.iter()
-                    .take(n_non_expired)
-                    .for_each(|val| b.append_value(*val));
+                for index in indices {
+                    b.append_value(buf[*index]);
+                }
                 Arc::new(b.finish())
             }
         }
