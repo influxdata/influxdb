@@ -95,6 +95,75 @@ async fn pick_up_latest_write() {
     );
 }
 
+#[tokio::test]
+async fn out_of_order_writes_are_cached_by_timestamp() {
+    let writer = TestWriter::new().await;
+    let _ = writer
+        .write_lp_to_rows("cpu,host=a,region=us usage=1 1000000000", 0)
+        .await;
+
+    let table_def = writer.db_schema().legacy_table_definition("cpu").unwrap();
+    let key_columns = column_ids_for_names(["host", "region"], &table_def);
+    let col_id = table_def.column_name_to_id("host").unwrap();
+    let table_def = table_def.inner();
+
+    let mut cache = LastCache::new(CreateLastCacheArgs {
+        table_def: Arc::clone(&table_def),
+        count: LastCacheSize::new(2).unwrap(),
+        ttl: LastCacheTtl::default(),
+        key_columns: LastCacheKeyColumnsArg::Explicit(key_columns),
+        value_columns: LastCacheValueColumnsArg::default(),
+    })
+    .unwrap();
+
+    for lp in [
+        "cpu,host=a,region=us usage=20 2000000000",
+        "cpu,host=a,region=us usage=10 1000000000",
+    ] {
+        for row in &writer.write_lp_to_rows(lp, 0).await {
+            cache.push(row, Arc::clone(&table_def));
+        }
+    }
+
+    let predicates = predicates([(col_id, Predicate::new_in([KeyValue::string("a")]))]);
+    let batch = cache
+        .to_record_batches(Arc::clone(&table_def), &predicates)
+        .unwrap();
+    assert_batches_eq!(
+        [
+            "+------+--------+----------------------+-------+",
+            "| host | region | time                 | usage |",
+            "+------+--------+----------------------+-------+",
+            "| a    | us     | 1970-01-01T00:00:02Z | 20.0  |",
+            "| a    | us     | 1970-01-01T00:00:01Z | 10.0  |",
+            "+------+--------+----------------------+-------+",
+        ],
+        &batch
+    );
+
+    for row in &writer
+        .write_lp_to_rows("cpu,host=a,region=us usage=30 3000000000", 0)
+        .await
+    {
+        cache.push(row, Arc::clone(&table_def));
+    }
+
+    let batch = cache
+        .to_record_batches(Arc::clone(&table_def), &predicates)
+        .unwrap();
+    assert_batches_eq!(
+        [
+            "+------+--------+----------------------+-------+",
+            "| host | region | time                 | usage |",
+            "+------+--------+----------------------+-------+",
+            "| a    | us     | 1970-01-01T00:00:03Z | 30.0  |",
+            "| a    | us     | 1970-01-01T00:00:02Z | 20.0  |",
+            "+------+--------+----------------------+-------+",
+        ],
+        &batch
+    );
+}
+
 /// Test to ensure that predicates on caches that contain multiple
 /// key columns work as expected.
 ///
