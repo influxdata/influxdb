@@ -21,9 +21,9 @@ const _precision_name = "MillisecondNanosecondMicrosecondSecondMinuteHour"
 var _precision_index = [...]uint8{0, 11, 21, 32, 38, 44, 48}
 
 func (i precision) String() string {
-	idx := int(i) - 0
-	if i < 0 || idx >= len(_precision_index)-1 {
+	if i < 0 || i > 5 {
 		return "precision(" + strconv.FormatInt(int64(i), 10) + ")"
 	}
+	idx := uint64(i) - 0
 	return _precision_name[_precision_index[idx]:_precision_index[idx+1]]
 }
