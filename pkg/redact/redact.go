@@ -5,9 +5,9 @@
 //
 //	SharedSecret string `toml:"shared-secret" sensitive:"true"`
 //
-// "true" is the only value the tag takes; anything else panics, so a value
-// such as "false" cannot read as one thing and do another. Tagging a struct
-// field marks everything under it.
+// "true" is the only value the tag takes; anything else is an error, so a
+// value such as "false" cannot read as one thing and do another. Tagging a
+// struct field marks everything under it.
 //
 // The package only finds the marked fields; leaving them out is up to the
 // caller, which knows its output format. [Paths] lists them as dotted paths in
@@ -16,10 +16,13 @@
 //
 //	var m map[string]any
 //	// ... encode cfg and decode it into m, as JSON or TOML ...
-//	redact.Paths(cfg, "json").Prune(m)
+//	paths, err := redact.Paths(cfg, "json")
+//	if err != nil { ... }
+//	paths.Prune(m)
 package redact
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -37,23 +40,36 @@ type Set map[string]struct{}
 // gives none. Fields tagged "-" are skipped. An embedded struct with no name
 // adds its fields to its parent's level, as encoders flatten it, and a slice of
 // structs uses one path for all its elements.
-func Paths(v any, nameTag string) Set {
+//
+// A field whose tag holds a value other than "true" is still marked secret,
+// so a bad tag never leaks a value, and is reported in the returned error.
+func Paths(v any, nameTag string) (Set, error) {
 	s := make(Set)
-	s.collect(reflect.TypeOf(v), "", nameTag, make(map[reflect.Type]bool))
-	return s
+	err := s.collect(reflect.TypeOf(v), "", nameTag, make(map[reflect.Type]bool))
+	return s, err
+}
+
+// VerifyRedactTags reports every field in the type of v whose Tag holds a
+// value other than "true". It checks fields under any name, including ones an
+// encoder would skip, so call it from a test of each config root.
+func VerifyRedactTags(v any) error {
+	_, err := Paths(v, "")
+	return err
 }
 
 // Has reports whether path, or a path enclosing it, is secret.
 func (s Set) Has(path string) bool {
+	const PATH_SEP string = "."
 	for {
 		if _, ok := s[path]; ok {
 			return true
 		}
-		i := strings.LastIndexByte(path, '.')
-		if i < 0 {
+
+		cutString, _, isPath := strings.CutLast(path, PATH_SEP)
+		if !isPath {
 			return false
 		}
-		path = path[:i]
+		path = cutString
 	}
 }
 
@@ -86,16 +102,18 @@ func (s Set) prune(v any, prefix string) {
 	}
 }
 
-// collect adds the secret paths under t, at prefix, to s. active holds the
-// types being walked, so a self-referencing type does not recurse forever.
-func (s Set) collect(t reflect.Type, prefix, nameTag string, active map[reflect.Type]bool) {
+// collect adds the secret paths under t, at prefix, to s, and returns an error
+// for each invalid tag. active holds the types being walked, so a
+// self-referencing type does not recurse forever.
+func (s Set) collect(t reflect.Type, prefix, nameTag string, active map[reflect.Type]bool) error {
 	t = structType(t)
 	if t == nil || active[t] {
-		return
+		return nil
 	}
 	active[t] = true
 	defer delete(active, t)
 
+	var errs []error
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
@@ -108,7 +126,7 @@ func (s Set) collect(t reflect.Type, prefix, nameTag string, active map[reflect.
 		if name == "" {
 			if f.Anonymous {
 				// An untagged embedded struct: its fields sit at this level.
-				s.collect(f.Type, prefix, nameTag, active)
+				errs = append(errs, s.collect(f.Type, prefix, nameTag, active))
 				continue
 			}
 			name = f.Name
@@ -117,13 +135,14 @@ func (s Set) collect(t reflect.Type, prefix, nameTag string, active map[reflect.
 		path := join(prefix, name)
 		if v, ok := f.Tag.Lookup(Tag); ok {
 			if v != "true" {
-				panic(fmt.Sprintf(`redact: %v.%s has tag %s:%q; the only value it takes is "true"`, t, f.Name, Tag, v))
+				errs = append(errs, fmt.Errorf(`redact: %v.%s has tag %s:%q; the only value it takes is "true"`, t, f.Name, Tag, v))
 			}
 			s[path] = struct{}{}
 			continue
 		}
-		s.collect(f.Type, path, nameTag, active)
+		errs = append(errs, s.collect(f.Type, path, nameTag, active))
 	}
+	return errors.Join(errs...)
 }
 
 // structType returns the struct type t holds, through pointers, slices and

@@ -260,5 +260,7 @@ access-log-status-filters = ["4xxx"]
 
 // TestConfig_RedactedPaths pins which [http] settings are secret.
 func TestConfig_RedactedPaths(t *testing.T) {
-	require.Equal(t, redact.Set{"shared-secret": {}}, redact.Paths(httpd.Config{}, "toml"))
+	paths, err := redact.Paths(httpd.Config{}, "toml")
+	require.NoError(t, err)
+	require.Equal(t, redact.Set{"shared-secret": {}}, paths)
 }

@@ -1,8 +1,8 @@
 module github.com/influxdata/influxdb
 
-go 1.26
+go 1.27
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	collectd.org v0.3.0

@@ -45,9 +45,9 @@ func TestPaths(t *testing.T) {
 		"section.Untagged":        {},
 		"input.password":          {},
 	}
-	require.Equal(t, exp, redact.Paths(Config{}, "toml"))
+	require.Equal(t, exp, paths(t, Config{}, "toml"))
 	// A pointer gives the same paths as the value.
-	require.Equal(t, exp, redact.Paths(&Config{}, "toml"))
+	require.Equal(t, exp, paths(t, &Config{}, "toml"))
 
 	// The naming follows the tag key asked for.
 	require.Equal(t, redact.Set{
@@ -57,11 +57,11 @@ func TestPaths(t *testing.T) {
 		"section.creds":          {},
 		"section.Untagged":       {},
 		"inputs.password":        {},
-	}, redact.Paths(Config{}, "json"))
+	}, paths(t, Config{}, "json"))
 }
 
 func TestSet_Has(t *testing.T) {
-	s := redact.Paths(Config{}, "toml")
+	s := paths(t, Config{}, "toml")
 	require.True(t, s.Has("license-key"))
 	// Everything under a secret section is secret.
 	require.True(t, s.Has("section.creds.token"))
@@ -86,7 +86,7 @@ func TestSet_Prune(t *testing.T) {
 	var m map[string]any
 	require.NoError(t, json.Unmarshal(b, &m))
 
-	redact.Paths(cfg, "json").Prune(m)
+	paths(t, cfg, "json").Prune(m)
 
 	require.Equal(t, map[string]any{
 		"section": map[string]any{"plain": "kept"},
@@ -95,6 +95,7 @@ func TestSet_Prune(t *testing.T) {
 }
 
 // Only "true" is accepted, so a tag cannot read as one thing and do another.
+// A bad tag is reported and its field is still marked secret.
 func TestPaths_InvalidValue(t *testing.T) {
 	type False struct {
 		Secret string `toml:"secret" sensitive:"false"`
@@ -102,10 +103,17 @@ func TestPaths_InvalidValue(t *testing.T) {
 	type Empty struct {
 		Secret string `toml:"secret" sensitive:""`
 	}
-	require.PanicsWithValue(t,
-		`redact: redact_test.False.Secret has tag sensitive:"false"; the only value it takes is "true"`,
-		func() { redact.Paths(False{}, "toml") })
-	require.PanicsWithValue(t,
-		`redact: redact_test.Empty.Secret has tag sensitive:""; the only value it takes is "true"`,
-		func() { redact.Paths(Empty{}, "toml") })
+	s, err := redact.Paths(False{}, "toml")
+	require.EqualError(t, err,
+		`redact: redact_test.False.Secret has tag sensitive:"false"; the only value it takes is "true"`)
+	require.Equal(t, redact.Set{"secret": {}}, s)
+	require.EqualError(t, redact.VerifyRedactTags(Empty{}),
+		`redact: redact_test.Empty.Secret has tag sensitive:""; the only value it takes is "true"`)
+}
+
+func paths(t *testing.T, v any, nameTag string) redact.Set {
+	t.Helper()
+	s, err := redact.Paths(v, nameTag)
+	require.NoError(t, err)
+	return s
 }
