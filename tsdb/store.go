@@ -773,13 +773,8 @@ func (s *Store) Close() error {
 	s.mu.RUnlock()
 
 	// Close all the shards in parallel.
-	flushOnShutdown := s.EngineOptions.Config.WALFlushOnShutdown
 	if err := s.walkShards(shards, func(sh *Shard) error {
-		closeFn := sh.Close
-		if flushOnShutdown {
-			closeFn = sh.FlushAndClose
-		}
-		return closeShardAfterDeletes(epochs[sh.id], closeFn)
+		return closeShardAfterDeletes(epochs[sh.id], s.shutdownCloseFn(sh))
 	}); err != nil {
 		return err
 	}
@@ -825,8 +820,8 @@ func cancelCause(ctx context.Context, op string) error {
 // the delete has a slot in limit and the writes and deletes that guard
 // conflicts with, and that reached epoch first, are done.
 //
-// The wait for a slot ends when ctx is cancelled; the wait on the epoch is not
-// interrupted by ctx. ctx is checked after each one returns, and fn is skipped
+// The wait for a slot ends when ctx is cancelled, which is when the store
+// closes; the wait on the epoch is not interrupted by ctx. ctx is checked after each one returns, and fn is skipped
 // and the cause of the cancellation returned if it was cancelled by then. A
 // delete queued behind a long write or delete on its shard therefore still
 // holds up Store.Close for as long as that operation runs.
@@ -869,15 +864,12 @@ func closeShardAfterDeletes(epoch *epochTracker, closeFn func() error) error {
 	return closeFn()
 }
 
-// deleteCtx is the context of a delete. The embedded context is cancelled when
-// the store closes or the delete's caller cancels; the deadline and values are
-// the caller's.
+// deleteCtx is the context of a delete. It is cancelled only when the store
+// closes; its values are those of the delete's caller.
 type deleteCtx struct {
 	context.Context
 	caller context.Context
 }
-
-func (c deleteCtx) Deadline() (time.Time, bool) { return c.caller.Deadline() }
 
 func (c deleteCtx) Value(key any) any {
 	if v := c.Context.Value(key); v != nil {
@@ -886,30 +878,27 @@ func (c deleteCtx) Value(key any) any {
 	return c.caller.Value(key)
 }
 
-// deleteContext returns a context for a delete that its caller requested with
-// caller. It is cancelled when the store closes, with ErrStoreClosed as its
-// cause, and when caller is cancelled, with caller's cause. The func returned
-// must be called once the delete has returned.
+// deleteContext returns the context to run a delete under that its caller
+// requested with caller. It is cancelled when the store closes, with
+// ErrStoreClosed as its cause, and carries caller's values.
 //
-// It is a child of the store's close context, so it is already cancelled when
-// Close has cancelled that one: a delete that checks it after Close has begun
-// sees the cancellation. A cancellation by caller is passed on from another
-// goroutine and may be seen a moment later.
-func (s *Store) deleteContext(caller context.Context) (context.Context, func()) {
+// It is not cancelled when caller is, and has no deadline: a delete stopped
+// part way leaves the data deleted from some shards and measurements and not
+// from others, so a client that disconnects or times out does not stop it.
+func (s *Store) deleteContext(caller context.Context) context.Context {
 	s.mu.RLock()
-	closeCtx := s.closeCtx
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
+	return deleteCtx{Context: s.closeCtx, caller: caller}
+}
 
-	ctx, cancel := context.WithCancelCause(closeCtx)
-	if caller.Err() != nil {
-		cancel(context.Cause(caller))
-		return deleteCtx{Context: ctx, caller: caller}, func() {}
+// shutdownCloseFn returns the method that closes sh when the store shuts down
+// and the shard is kept: FlushAndClose if the WAL is flushed on shutdown, and
+// Close otherwise.
+func (s *Store) shutdownCloseFn(sh *Shard) func() error {
+	if s.EngineOptions.Config.WALFlushOnShutdown {
+		return sh.FlushAndClose
 	}
-	stop := context.AfterFunc(caller, func() { cancel(context.Cause(caller)) })
-	return deleteCtx{Context: ctx, caller: caller}, func() {
-		stop()
-		cancel(nil)
-	}
+	return sh.Close
 }
 
 // openSeriesFile either returns or creates a series file for the provided
@@ -1255,10 +1244,17 @@ func (s *Store) DeleteShard(shardID uint64) error {
 		cancelErr = fmt.Errorf("deleting shard %d: %w", shardID, err)
 	}
 
-	// The shard is being permanently removed, which a cancelled delete must
-	// still do. Wait for deletes running on it, close it so the engine's
-	// background compaction goroutines stop, then delete its Prometheus series.
-	if err := closeShardAfterDeletes(epoch, sh.CloseAndRemoveMetrics); err != nil {
+	// Wait for deletes running on the shard, then close it so the engine's
+	// background compaction goroutines stop. A shard being permanently removed
+	// also has its Prometheus series deleted. A cancelled delete keeps the
+	// shard, which loads again on the next Open, so it closes it the way
+	// Store.Close would have: flushing the WAL if that is configured, and
+	// keeping its metrics.
+	closeFn := sh.CloseAndRemoveMetrics
+	if cancelErr != nil {
+		closeFn = s.shutdownCloseFn(sh)
+	}
+	if err := closeShardAfterDeletes(epoch, closeFn); err != nil {
 		if cancelErr != nil {
 			return errors.Join(cancelErr, fmt.Errorf("closing shard %d: %w", shardID, err))
 		}
@@ -1527,8 +1523,7 @@ func (s *Store) DeleteRetentionPolicy(database, name string) error {
 
 // DeleteMeasurement removes a measurement and all associated series from a database.
 func (s *Store) DeleteMeasurement(ctx context.Context, database, name string) error {
-	ctx, done := s.deleteContext(ctx)
-	defer done()
+	ctx = s.deleteContext(ctx)
 
 	s.mu.RLock()
 	if s.databases[database].hasMultipleIndexTypes() {
@@ -1924,8 +1919,7 @@ func (s *Store) ShardRelativePath(id uint64) (string, error) {
 // the passed in series keys.
 func (s *Store) DeleteSeriesWithPredicate(ctx context.Context, database string, min, max int64, pred influxdb.Predicate, measurement influxql.Expr) error {
 	const op = "deleting series with predicate"
-	ctx, done := s.deleteContext(ctx)
-	defer done()
+	ctx = s.deleteContext(ctx)
 
 	s.mu.RLock()
 	// Checked before the lookups: a closed store has no series files, which
@@ -2030,8 +2024,7 @@ func (s *Store) DeleteSeriesWithPredicate(ctx context.Context, database string, 
 // the passed in series keys.
 func (s *Store) DeleteSeries(ctx context.Context, database string, sources []influxql.Source, condition influxql.Expr) error {
 	const op = "deleting series"
-	ctx, done := s.deleteContext(ctx)
-	defer done()
+	ctx = s.deleteContext(ctx)
 	if err := cancelCause(ctx, op); err != nil {
 		return err
 	}

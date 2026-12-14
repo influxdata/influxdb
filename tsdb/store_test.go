@@ -543,6 +543,107 @@ func TestStore_Close_CancelsDeleteShard(t *testing.T) {
 	}
 }
 
+// TestStore_Close_CancelledDeleteShardFlushesWAL checks that a DeleteShard which
+// Close stops part way closes its shard, which is kept, the way Close closes
+// the others: with the WAL flushed when the store flushes it on shutdown.
+func TestStore_Close_CancelledDeleteShardFlushesWAL(t *testing.T) {
+	t.Parallel()
+
+	for _, index := range tsdb.RegisteredIndexes() {
+		t.Run(index, func(t *testing.T) {
+			s := MustOpenStore(t, index, WithWALFlushOnShutdown(true))
+			t.Cleanup(func() { s.CloseStore(t, index) })
+			for id := uint64(1); id <= 2; id++ {
+				require.NoError(t, s.CreateShard(context.Background(), "db0", "rp0", id, true), "creating shard %d", id)
+			}
+			s.MustWriteToShardString(1, "only,id=1 v=1 10", "only,id=2 v=1 10")
+			s.MustWriteToShardString(2, "shared,host=a v=1 10")
+			require.NotEmpty(t, walFiles(t, s), "WAL files before the delete")
+
+			// Stop DeleteShard before it removes its first series.
+			reached, proceed := make(chan struct{}), make(chan struct{})
+			markReached := sync.OnceFunc(func() { close(reached) })
+			releaseHook := sync.OnceFunc(func() { close(proceed) })
+			// Runs before CloseStore above, which would wait on the delete.
+			t.Cleanup(releaseHook)
+			s.SetDeleteShardSeriesHookForTest(func(removed uint64) {
+				markReached()
+				<-proceed
+			})
+
+			deleted := runAsync(func() error { return s.DeleteShard(1) })
+			select {
+			case <-reached:
+			case err := <-deleted:
+				require.FailNow(t, "DeleteShard returned before removing its series", "err: %v", err)
+			case <-time.After(cancelTimeout):
+				dumpGoroutines(t)
+				require.FailNow(t, "DeleteShard never started removing series")
+			}
+
+			closed := runAsync(s.Store.Close)
+			s.waitClosing(t)
+			releaseHook()
+			require.ErrorIs(t, awaitResult(t, deleted, "DeleteShard"), tsdb.ErrStoreClosed, "cancelled DeleteShard")
+			require.NoError(t, awaitResult(t, closed, "Close"), "Close")
+
+			require.DirExists(t, filepath.Join(s.walPath, "db0", "rp0", "1"), "WAL directory of the half-deleted shard")
+			require.Empty(t, walFiles(t, s), "WAL files after Close, including the half-deleted shard's")
+
+			require.NoError(t, s.Reopen(t), "reopening store")
+			require.NotNil(t, s.Shard(1), "half-deleted shard after reopen")
+		})
+	}
+}
+
+// TestStore_Delete_IgnoresCallerCancel checks that DeleteSeries,
+// DeleteSeriesWithPredicate and DeleteMeasurement run to completion on every
+// shard when their caller's context is cancelled, since stopping one part way
+// would leave the data deleted from some shards and not from others.
+func TestStore_Delete_IgnoresCallerCancel(t *testing.T) {
+	t.Parallel()
+
+	const shardN = 4
+	ops := map[string]func(ctx context.Context, s *Store) error{
+		"DeleteMeasurement": func(ctx context.Context, s *Store) error { return s.DeleteMeasurement(ctx, "db0", "cpu") },
+		"DeleteSeries": func(ctx context.Context, s *Store) error {
+			return s.DeleteSeries(ctx, "db0", []influxql.Source{&influxql.Measurement{Name: "cpu"}}, nil)
+		},
+		"DeleteSeriesWithPredicate": func(ctx context.Context, s *Store) error {
+			return s.DeleteSeriesWithPredicate(ctx, "db0", math.MinInt64, math.MaxInt64, nil,
+				&influxql.BinaryExpr{Op: influxql.EQ, LHS: &influxql.VarRef{Val: "_name"}, RHS: &influxql.VarRef{Val: "cpu"}})
+		},
+	}
+	for _, index := range tsdb.RegisteredIndexes() {
+		for name, op := range ops {
+			t.Run(index+"/"+name, func(t *testing.T) {
+				s := MustOpenStore(t, index)
+				t.Cleanup(func() { s.CloseStore(t, index) })
+				for id := 1; id <= shardN; id++ {
+					require.NoError(t, s.CreateShard(context.Background(), "db0", "rp0", uint64(id), true), "creating shard %d", id)
+					s.MustWriteToShardString(id, fmt.Sprintf("cpu,shard=%d v=1 10", id), fmt.Sprintf("mem,shard=%d v=1 10", id))
+				}
+
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				require.NoError(t, op(ctx, s), "%s with a cancelled caller context", name)
+
+				for id := 1; id <= shardN; id++ {
+					sh := s.Shard(uint64(id))
+					require.NotNil(t, sh, "shard %d", id)
+					names := make(map[string]struct{})
+					require.NoError(t, sh.ForEachMeasurementName(func(name []byte) error {
+						names[string(name)] = struct{}{}
+						return nil
+					}), "listing measurements of shard %d", id)
+					require.NotContains(t, names, "cpu", "shard %d still has the deleted measurement", id)
+					require.Contains(t, names, "mem", "shard %d lost a measurement %s did not name", id, name)
+				}
+			})
+		}
+	}
+}
+
 // TestStore_Close_CancelsSeriesDeletes checks that Close stops a DeleteSeries
 // or DeleteMeasurement that is waiting its turn on a shard: the delete reports
 // ErrStoreClosed, visibly through the per-shard wrapping, without having
