@@ -352,13 +352,14 @@ func TestPartition_Open_MovesAsideBadLogFile(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(p.Path(), logName), poison, 0o600), "poisoning log file")
 		return p
 	}
-	// open opens p's directory as a new Partition, returning it, the error
-	// from Open, and the errors it logged.
-	open := func(p *Partition) (*tsi1.Partition, error, *observer.ObservedLogs) {
+	// open opens p's directory as a new Partition, returning it, the errors
+	// it logged, and the error from Open.
+	open := func(p *Partition) (*tsi1.Partition, *observer.ObservedLogs, error) {
 		core, logs := observer.New(zap.ErrorLevel)
 		opened := tsi1.NewPartition(p.SeriesFile(), p.Path())
 		opened.WithLogger(zap.New(core))
-		return opened, opened.Open(), logs
+		err := opened.Open()
+		return opened, logs, err
 	}
 
 	for _, tc := range []struct {
@@ -375,7 +376,7 @@ func TestPartition_Open_MovesAsideBadLogFile(t *testing.T) {
 			}
 			badPath := filepath.Join(p.Path(), logName+tsi1.BadFileExt)
 
-			opened, err, logs := open(p)
+			opened, logs, err := open(p)
 			require.NoError(t, err, "opening partition with a log file that cannot be replayed")
 			moved := logs.FilterMessageSnippet(movedMessage).All()
 			require.Len(t, moved, 1, "log lines about the file moved aside")
@@ -392,7 +393,7 @@ func TestPartition_Open_MovesAsideBadLogFile(t *testing.T) {
 			require.NoError(t, opened.Close(), "closing partition")
 
 			// Nothing fails to replay this time, and the file moved aside stays.
-			opened, err, logs = open(p)
+			opened, logs, err = open(p)
 			require.NoError(t, err, "opening partition again")
 			t.Cleanup(func() { require.NoError(t, opened.Close(), "closing partition") })
 			require.Empty(t, logs.FilterMessageSnippet(movedMessage).All(), "moved a log file aside again")
@@ -409,7 +410,7 @@ func TestPartition_Open_MovesAsideBadLogFile(t *testing.T) {
 		earlier := filepath.Join(p.Path(), logName+tsi1.BadFileExt)
 		require.NoError(t, os.WriteFile(earlier, []byte("earlier"), 0o600), "writing earlier bad file")
 
-		opened, err, _ := open(p)
+		opened, _, err := open(p)
 		require.NoError(t, err, "opening partition")
 		t.Cleanup(func() { require.NoError(t, opened.Close(), "closing partition") })
 		got, err := os.ReadFile(earlier)
@@ -429,7 +430,7 @@ func TestPartition_Open_MovesAsideBadLogFile(t *testing.T) {
 		// Runs before the cleanup that removes the partition directory.
 		t.Cleanup(func() { require.NoError(t, os.Chmod(p.Path(), 0o700), "restoring partition mode") })
 
-		_, err, logs := open(p)
+		_, logs, err := open(p)
 		require.ErrorIs(t, err, fs.ErrPermission, "Open when the bad log file cannot be moved")
 		require.ErrorContains(t, err, "binary.Uvarint", "Open did not report why the replay failed")
 		stuck := logs.FilterMessageSnippet(stuckMessage).All()
