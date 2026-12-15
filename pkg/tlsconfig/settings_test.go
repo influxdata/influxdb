@@ -21,52 +21,140 @@ func TestTLSConfigManager_Settings(t *testing.T) {
 		require.Equal(t, Settings{}, NewDisabledTLSConfigManager().Settings())
 	})
 
-	t.Run("server", func(t *testing.T) {
-		manager, err := NewServerTLSConfigManager(monitor,
-			WithUseTLS(true),
-			WithServerCertificate(ss.CertPath, ss.KeyPath),
-			WithClientAuth(tls.RequireAndVerifyClientCert),
-			WithClientCA(&CAConfig{Paths: []string{ss.CACertPath}}),
-			WithIgnoreSanityChecks(true))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
+	tests := []struct {
+		name       string
+		newManager func(*TLSCertMonitor, ...TLSConfigManagerOpt) (*TLSConfigManager, error)
+		opts       []TLSConfigManagerOpt
+		expected   Settings
+	}{
+		{
+			name:       "server",
+			newManager: NewServerTLSConfigManager,
+			opts: []TLSConfigManagerOpt{
+				WithUseTLS(true),
+				WithServerCertificate(ss.CertPath, ss.KeyPath),
+				WithClientAuth(tls.RequireAndVerifyClientCert),
+				WithClientCA(&CAConfig{Paths: []string{ss.CACertPath}}),
+				WithIgnoreSanityChecks(true),
+			},
+			expected: Settings{
+				UseTLS:             true,
+				IgnoreSanityChecks: true,
+				ClientAuth:         tls.RequireAndVerifyClientCert,
+				ClientCA:           &CAConfig{Paths: []string{ss.CACertPath}},
+				ServerCertificate:  ssID,
+			},
+		},
+		{
+			name:       "server without client CA verifies against system roots",
+			newManager: NewServerTLSConfigManager,
+			opts: []TLSConfigManagerOpt{
+				WithUseTLS(true),
+				WithServerCertificate(ss.CertPath, ss.KeyPath),
+				WithClientAuth(tls.RequireAndVerifyClientCert),
+			},
+			expected: Settings{
+				UseTLS:            true,
+				ClientAuth:        tls.RequireAndVerifyClientCert,
+				ClientCA:          &CAConfig{IncludeSystem: true},
+				ServerCertificate: ssID,
+			},
+		},
+		{
+			name:       "server with client CA pool from base config",
+			newManager: NewServerTLSConfigManager,
+			opts: []TLSConfigManagerOpt{
+				WithUseTLS(true),
+				WithBaseConfig(&tls.Config{ClientCAs: x509.NewCertPool()}),
+				WithServerCertificate(ss.CertPath, ss.KeyPath),
+				WithClientAuth(tls.RequireAndVerifyClientCert),
+			},
+			expected: Settings{
+				UseTLS:            true,
+				ClientAuth:        tls.RequireAndVerifyClientCert,
+				ServerCertificate: ssID,
+			},
+		},
+		{
+			name:       "client",
+			newManager: NewClientTLSConfigManager,
+			opts: []TLSConfigManagerOpt{
+				WithUseTLS(true),
+				WithRootCA(&CAConfig{Paths: []string{ss.CACertPath}, IncludeSystem: true}),
+				WithClientCertificate(ss.CertPath, ss.KeyPath),
+			},
+			expected: Settings{
+				UseTLS:            true,
+				RootCA:            &CAConfig{Paths: []string{ss.CACertPath}, IncludeSystem: true},
+				ClientCertificate: ssID,
+			},
+		},
+		{
+			name:       "client that allows insecure reports no root CA",
+			newManager: NewClientTLSConfigManager,
+			opts: []TLSConfigManagerOpt{
+				WithUseTLS(true),
+				WithAllowInsecure(true),
+				WithRootCA(&CAConfig{Paths: []string{ss.CACertPath}}),
+			},
+			expected: Settings{UseTLS: true, AllowInsecure: true},
+		},
+		{
+			name:       "client without certificate",
+			newManager: NewClientTLSConfigManager,
+			opts:       []TLSConfigManagerOpt{WithUseTLS(true)},
+			expected: Settings{
+				UseTLS: true,
+				RootCA: &CAConfig{IncludeSystem: true},
+			},
+		},
+		{
+			name:       "client with root CA pool from base config",
+			newManager: NewClientTLSConfigManager,
+			opts: []TLSConfigManagerOpt{
+				WithUseTLS(true),
+				WithBaseConfig(&tls.Config{RootCAs: x509.NewCertPool()}),
+			},
+			expected: Settings{UseTLS: true},
+		},
+		{
+			// With no client certificate configured, the server's is presented
+			// as the client certificate too.
+			name:       "client and server reports the server certificate for both",
+			newManager: NewClientServerTLSConfigManager,
+			opts: []TLSConfigManagerOpt{
+				WithUseTLS(true),
+				WithServerCertificate(ss.CertPath, ss.KeyPath),
+			},
+			expected: Settings{
+				UseTLS:            true,
+				ServerCertificate: ssID,
+				RootCA:            &CAConfig{IncludeSystem: true},
+				ClientCertificate: ssID,
+			},
+		},
+		{
+			name:       "TLS off reports only the first three fields",
+			newManager: NewServerTLSConfigManager,
+			opts: []TLSConfigManagerOpt{
+				WithUseTLS(false),
+				WithServerCertificate(ss.CertPath, ss.KeyPath),
+				WithClientAuth(tls.RequireAndVerifyClientCert),
+				WithIgnoreFilePermissions(true),
+			},
+			expected: Settings{IgnoreFilePermissions: true},
+		},
+	}
 
-		require.Equal(t, Settings{
-			UseTLS:             true,
-			IgnoreSanityChecks: true,
-			ClientAuth:         tls.RequireAndVerifyClientCert,
-			ClientCA:           &CAConfig{Paths: []string{ss.CACertPath}},
-			ServerCertificate:  ssID,
-		}, manager.Settings())
-	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, err := tc.newManager(monitor, tc.opts...)
+			require.NoError(t, err)
+			defer th.CheckedClose(t, manager)()
 
-	t.Run("server without client CA verifies against system roots", func(t *testing.T) {
-		manager, err := NewServerTLSConfigManager(monitor,
-			WithUseTLS(true),
-			WithServerCertificate(ss.CertPath, ss.KeyPath),
-			WithClientAuth(tls.RequireAndVerifyClientCert))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
-
-		require.Equal(t, Settings{
-			UseTLS:            true,
-			ClientAuth:        tls.RequireAndVerifyClientCert,
-			ClientCA:          &CAConfig{IncludeSystem: true},
-			ServerCertificate: ssID,
-		}, manager.Settings())
-	})
-
-	t.Run("server with client CA pool from base config", func(t *testing.T) {
-		manager, err := NewServerTLSConfigManager(monitor,
-			WithUseTLS(true),
-			WithBaseConfig(&tls.Config{ClientCAs: x509.NewCertPool()}),
-			WithServerCertificate(ss.CertPath, ss.KeyPath),
-			WithClientAuth(tls.RequireAndVerifyClientCert))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
-
-		require.Nil(t, manager.Settings().ClientCA)
-	})
+			require.Equal(t, tc.expected, manager.Settings())
+		})
+	}
 
 	t.Run("server reports client CA only when it verifies clients", func(t *testing.T) {
 		clientCA := &CAConfig{Paths: []string{ss.CACertPath}}
@@ -94,69 +182,6 @@ func TestTLSConfigManager_Settings(t *testing.T) {
 				require.Equal(t, tc.expected, s.ClientCA)
 			})
 		}
-	})
-
-	t.Run("client", func(t *testing.T) {
-		manager, err := NewClientTLSConfigManager(monitor,
-			WithUseTLS(true),
-			WithRootCA(&CAConfig{Paths: []string{ss.CACertPath}, IncludeSystem: true}),
-			WithClientCertificate(ss.CertPath, ss.KeyPath))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
-
-		require.Equal(t, Settings{
-			UseTLS:            true,
-			RootCA:            &CAConfig{Paths: []string{ss.CACertPath}, IncludeSystem: true},
-			ClientCertificate: ssID,
-		}, manager.Settings())
-	})
-
-	t.Run("client that allows insecure reports no root CA", func(t *testing.T) {
-		manager, err := NewClientTLSConfigManager(monitor,
-			WithUseTLS(true),
-			WithAllowInsecure(true),
-			WithRootCA(&CAConfig{Paths: []string{ss.CACertPath}}))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
-
-		require.Equal(t, Settings{UseTLS: true, AllowInsecure: true}, manager.Settings())
-	})
-
-	t.Run("client without certificate", func(t *testing.T) {
-		manager, err := NewClientTLSConfigManager(monitor, WithUseTLS(true))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
-
-		require.Equal(t, Settings{
-			UseTLS: true,
-			RootCA: &CAConfig{IncludeSystem: true},
-		}, manager.Settings())
-	})
-
-	t.Run("client and server reports the server certificate for both", func(t *testing.T) {
-		// With no client certificate configured, the server's is presented as
-		// the client certificate too.
-		manager, err := NewClientServerTLSConfigManager(monitor,
-			WithUseTLS(true),
-			WithServerCertificate(ss.CertPath, ss.KeyPath))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
-
-		s := manager.Settings()
-		require.Equal(t, ssID, s.ServerCertificate)
-		require.Equal(t, ssID, s.ClientCertificate)
-	})
-
-	t.Run("TLS off reports only the first three fields", func(t *testing.T) {
-		manager, err := NewServerTLSConfigManager(monitor,
-			WithUseTLS(false),
-			WithServerCertificate(ss.CertPath, ss.KeyPath),
-			WithClientAuth(tls.RequireAndVerifyClientCert),
-			WithIgnoreFilePermissions(true))
-		require.NoError(t, err)
-		defer th.CheckedClose(t, manager)()
-
-		require.Equal(t, Settings{IgnoreFilePermissions: true}, manager.Settings())
 	})
 
 	t.Run("reconfigure", func(t *testing.T) {
