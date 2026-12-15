@@ -320,8 +320,9 @@ func (s *Service) PrepareReloadConfig(c Config) (func() error, error) {
 
 		// Record the TLS settings now in effect.
 		st := s.tlsManager.Settings()
-		err := s.tlsSettings.Update(func(tlsconfig.Settings) (tlsconfig.Settings, error) {
-			return st, nil
+		err := s.tlsSettings.Update(func(cur *tlsconfig.Settings) error {
+			*cur = st
+			return nil
 		})
 		if err != nil {
 			return fmt.Errorf("httpd: error recording reloaded TLS settings: %w", err)

@@ -17,6 +17,20 @@
 //     in the Pointer's T instead.
 //   - CompareAndSwap is for a write prepared from one read and made later,
 //     which should fail rather than retry if the Pointer changed in between.
+//
+// A writer keeping a Pointer in step with a listener outside it updates the
+// Pointer first, so that if Update fails neither changes:
+//
+//	s.mu.Lock()
+//	defer s.mu.Unlock()
+//	err := s.settings.Update(func(cur *Settings) error {
+//		cur.Addr = addr
+//		return nil
+//	})
+//	if err != nil {
+//		return err
+//	}
+//	s.listener.SetAddr(addr)
 package safeatomic
 
 import (
@@ -38,10 +52,23 @@ var ErrNotSet = errors.New("safeatomic: Pointer has not been set by Init")
 // Init and every successful Update or CompareAndSwap give the Pointer a new
 // generation, one higher than the last. An unset Pointer has generation 0.
 //
-// Writes take a T, but Load returns a *T. Writes copy the T so that a caller
-// cannot store nil, or keep a pointer to the stored T and modify it. Load
-// returns a pointer so that reads copy nothing. All readers share that T, so
-// never modify it; use Update instead.
+// Init and CompareAndSwap take a T, and Update edits a copy of the current T,
+// but Load returns a *T. Writes copy so that a caller cannot store nil, or
+// change the stored T through a pointer it already held. Load returns a pointer
+// so that reads copy nothing. All readers share that T, so never modify it; use
+// Update instead.
+//
+// For example:
+//
+//	var p safeatomic.Pointer[Config]
+//	p.Init(Config{Addr: ":8086"})
+//
+//	addr := p.Load().Addr
+//
+//	err := p.Update(func(cur *Config) error {
+//		cur.Addr = ":8088"
+//		return nil
+//	})
 //
 // A Pointer must not be copied after first use.
 type Pointer[T any] struct {
@@ -83,24 +110,35 @@ func (p *Pointer[T]) LoadWithGeneration() (*T, uint64) {
 	return new(T), 0
 }
 
-// Update replaces the current T with the T that f returns for a copy of it,
-// retrying if another write comes first. If f returns an error, Update leaves
-// the Pointer unchanged and returns that error. Update returns ErrNotSet,
-// without calling f, if the Pointer is unset.
+// Update calls f with a copy of the current T and stores the copy as f left
+// it, retrying if another write comes first. If f returns an error, Update
+// leaves the Pointer unchanged and returns that error. Update returns
+// ErrNotSet, without calling f, if the Pointer is unset.
 //
-// f can run more than once and must not have side effects. The copy is
-// shallow: f must not modify slices or maps it shares with the current T.
-func (p *Pointer[T]) Update(f func(T) (T, error)) error {
+// To replace the whole T, assign through f's argument; assigning to the
+// argument itself (cur = &v) changes nothing:
+//
+//	err := p.Update(func(cur *Config) error {
+//		*cur = loaded
+//		return nil
+//	})
+//
+// f can run more than once and must not have side effects. f must not keep
+// its argument after it returns: once stored, that T is shared by all readers.
+// The copy is shallow: f must not modify slices or maps it shares with the
+// current T.
+func (p *Pointer[T]) Update(f func(*T) error) error {
 	for {
 		cur := p.ptr.Load()
 		if cur == nil {
 			return ErrNotSet
 		}
-		val, err := f(cur.val)
-		if err != nil {
+		// f edits next's T directly, so the store copies nothing.
+		next := &entry[T]{gen: cur.gen + 1, val: cur.val}
+		if err := f(&next.val); err != nil {
 			return err
 		}
-		if p.ptr.CompareAndSwap(cur, &entry[T]{gen: cur.gen + 1, val: val}) {
+		if p.ptr.CompareAndSwap(cur, next) {
 			return nil
 		}
 	}

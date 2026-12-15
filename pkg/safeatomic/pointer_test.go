@@ -21,9 +21,9 @@ type config struct {
 var errRefused = errors.New("test: update refused")
 
 // incrementCount is an Update callback that increments Count.
-func incrementCount(cur config) (config, error) {
+func incrementCount(cur *config) error {
 	cur.Count++
-	return cur, nil
+	return nil
 }
 
 func TestPointer_Zero(t *testing.T) {
@@ -83,9 +83,9 @@ func TestPointer_Init(t *testing.T) {
 func TestPointer_Update(t *testing.T) {
 	t.Run("unset Pointer", func(t *testing.T) {
 		var p safeatomic.Pointer[config]
-		err := p.Update(func(cur config) (config, error) {
+		err := p.Update(func(cur *config) error {
 			require.Fail(t, "f must not be called on an unset Pointer")
-			return cur, nil
+			return nil
 		})
 		require.ErrorIs(t, err, safeatomic.ErrNotSet)
 		require.False(t, p.IsSet())
@@ -108,22 +108,38 @@ func TestPointer_Update(t *testing.T) {
 		var p safeatomic.Pointer[config]
 		require.True(t, p.Init(config{Name: "a"}))
 
-		err := p.Update(func(cur config) (config, error) {
+		err := p.Update(func(cur *config) error {
 			cur.Name = "b"
 			require.Equal(t, config{Name: "a"}, *p.Load(), "changing f's argument must not change the Pointer")
-			return cur, nil
+			return nil
 		})
 		require.NoError(t, err)
 		require.Equal(t, config{Name: "b"}, *p.Load())
+	})
+
+	t.Run("f replaces the whole value", func(t *testing.T) {
+		var p safeatomic.Pointer[config]
+		require.True(t, p.Init(config{Name: "a", Count: 1}))
+
+		replacement := config{Name: "b"}
+		err := p.Update(func(cur *config) error {
+			*cur = replacement
+			return nil
+		})
+		require.NoError(t, err)
+
+		got, gen := p.LoadWithGeneration()
+		require.Equal(t, replacement, *got)
+		require.Equal(t, uint64(2), gen)
 	})
 
 	t.Run("f returns an error", func(t *testing.T) {
 		var p safeatomic.Pointer[config]
 		require.True(t, p.Init(config{Name: "a"}))
 
-		err := p.Update(func(cur config) (config, error) {
+		err := p.Update(func(cur *config) error {
 			cur.Name = "b"
-			return cur, errRefused
+			return errRefused
 		})
 		require.ErrorIs(t, err, errRefused)
 
@@ -192,29 +208,39 @@ func TestPointer_CompareAndSwap(t *testing.T) {
 }
 
 // TestPointer_ConcurrentInit checks that exactly one of many concurrent Inits
-// sets the Pointer.
+// sets the Pointer. A lost race needs Inits to overlap within nanoseconds, so
+// it runs many rounds.
 func TestPointer_ConcurrentInit(t *testing.T) {
-	const initializers = 16
+	const (
+		rounds       = 1000
+		initializers = 16
+	)
 
-	var p safeatomic.Pointer[config]
-	var wins atomic.Int64
-	var winner atomic.Uint64
+	for range rounds {
+		var p safeatomic.Pointer[config]
+		var wins atomic.Int64
+		var winner atomic.Uint64
 
-	var wg sync.WaitGroup
-	for i := range initializers {
-		wg.Go(func() {
-			if p.Init(config{Count: uint64(i)}) {
-				wins.Add(1)
-				winner.Store(uint64(i))
-			}
-		})
+		// start releases the initializers together so their Inits overlap.
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range initializers {
+			wg.Go(func() {
+				<-start
+				if p.Init(config{Count: uint64(i)}) {
+					wins.Add(1)
+					winner.Store(uint64(i))
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		require.Equal(t, int64(1), wins.Load())
+		got, gen := p.LoadWithGeneration()
+		require.Equal(t, config{Count: winner.Load()}, *got)
+		require.Equal(t, uint64(1), gen)
 	}
-	wg.Wait()
-
-	require.Equal(t, int64(1), wins.Load())
-	got, gen := p.LoadWithGeneration()
-	require.Equal(t, config{Count: winner.Load()}, *got)
-	require.Equal(t, uint64(1), gen)
 }
 
 // TestPointer_ConcurrentUpdate updates two different fields from two groups of
@@ -228,14 +254,17 @@ func TestPointer_ConcurrentUpdate(t *testing.T) {
 	var p safeatomic.Pointer[config]
 	require.True(t, p.Init(config{}))
 
-	incrementOther := func(cur config) (config, error) {
+	incrementOther := func(cur *config) error {
 		cur.Other++
-		return cur, nil
+		return nil
 	}
 
+	// start releases the writers together so their Updates overlap.
+	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for range writers {
 		wg.Go(func() {
+			<-start
 			for range updates {
 				if !assert.NoError(t, p.Update(incrementCount)) {
 					return
@@ -243,6 +272,7 @@ func TestPointer_ConcurrentUpdate(t *testing.T) {
 			}
 		})
 		wg.Go(func() {
+			<-start
 			for range updates {
 				if !assert.NoError(t, p.Update(incrementOther)) {
 					return
@@ -250,6 +280,7 @@ func TestPointer_ConcurrentUpdate(t *testing.T) {
 			}
 		})
 	}
+	close(start)
 	wg.Wait()
 
 	got, gen := p.LoadWithGeneration()
@@ -274,10 +305,13 @@ func TestPointer_ConcurrentCompareAndSwap(t *testing.T) {
 	require.True(t, p.Init(config{Count: 1}))
 
 	var readersWG, writersWG sync.WaitGroup
+	// start releases the readers and writers together so their calls overlap.
+	start := make(chan struct{})
 	done := make(chan struct{})
 
 	for range readers {
 		readersWG.Go(func() {
+			<-start
 			for {
 				select {
 				case <-done:
@@ -294,6 +328,7 @@ func TestPointer_ConcurrentCompareAndSwap(t *testing.T) {
 
 	for range writers {
 		writersWG.Go(func() {
+			<-start
 			for range increments {
 				for {
 					cur, gen := p.LoadWithGeneration()
@@ -304,6 +339,7 @@ func TestPointer_ConcurrentCompareAndSwap(t *testing.T) {
 			}
 		})
 	}
+	close(start)
 
 	writersWG.Wait()
 	close(done)
