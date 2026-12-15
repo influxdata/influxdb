@@ -1503,6 +1503,10 @@ func (e *Engine) DeleteSeriesRange(ctx context.Context, itr tsdb.SeriesIterator,
 
 // DeleteSeriesRangeWithPredicate removes the values between min and max (inclusive) from all series
 // for which predicate() returns true. If predicate() is nil, then all values in range are removed.
+//
+// Series are deleted in batches. If ctx is cancelled the delete stops before
+// the next batch and returns the cancellation cause: batches already applied
+// stay deleted, and the remaining series are untouched.
 func (e *Engine) DeleteSeriesRangeWithPredicate(
 	ctx context.Context,
 	itr tsdb.SeriesIterator,
@@ -1515,7 +1519,9 @@ func (e *Engine) DeleteSeriesRangeWithPredicate(
 	if tsiIndex, ok := e.index.(*tsi1.Index); ok {
 		tsiIndex.DisableCompactions()
 		defer tsiIndex.EnableCompactions()
-		tsiIndex.Wait()
+		if err := tsiIndex.Wait(ctx); err != nil {
+			return fmt.Errorf("deleting series in shard %d: %w", e.id, err)
+		}
 
 		fs, err := tsiIndex.RetainFileSet()
 		if err != nil {
@@ -1542,8 +1548,18 @@ func (e *Engine) DeleteSeriesRangeWithPredicate(
 		newMax = max
 	}
 
+	// A batch is applied whole or not at all: cancelling ctx part way through
+	// one would tombstone its series in some TSM files and not in others.
+	batchCtx := context.WithoutCancel(ctx)
+
 	batch := make([][]byte, 0, 10000)
 	for {
+		// Nothing in the pending batch has been applied yet, so stopping here
+		// leaves only whole batches deleted.
+		if ctx.Err() != nil {
+			return fmt.Errorf("deleting series in shard %d: %w", e.id, context.Cause(ctx))
+		}
+
 		elem, err := itr.Next()
 		if err != nil {
 			return err
@@ -1582,14 +1598,16 @@ func (e *Engine) DeleteSeriesRangeWithPredicate(
 
 			e.sfile.DisableCompactions()
 			defer e.sfile.EnableCompactions()
-			e.sfile.Wait()
+			if err := e.sfile.Wait(ctx); err != nil {
+				return fmt.Errorf("deleting series in shard %d: %w", e.id, err)
+			}
 
 			disableOnce = true
 		}
 
 		if sz >= deleteFlushThreshold || flushBatch {
 			// Delete all matching batch.
-			if err := e.deleteSeriesRange(ctx, batch, min, max); err != nil {
+			if err := e.deleteSeriesRange(batchCtx, batch, min, max); err != nil {
 				return err
 			}
 			batch = batch[:0]
@@ -1608,7 +1626,7 @@ func (e *Engine) DeleteSeriesRangeWithPredicate(
 
 	if len(batch) > 0 {
 		// Delete all matching batch.
-		if err := e.deleteSeriesRange(ctx, batch, min, max); err != nil {
+		if err := e.deleteSeriesRange(batchCtx, batch, min, max); err != nil {
 			return err
 		}
 	}

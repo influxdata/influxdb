@@ -55,6 +55,8 @@ type Engine interface {
 
 	CreateSeriesIfNotExists(key, name []byte, tags models.Tags) error
 	CreateSeriesListIfNotExists(keys, names [][]byte, tags []models.Tags) error
+	// The deletes stop between batches of series when ctx is cancelled, leaving
+	// the batches already applied in place, and return the cancellation cause.
 	DeleteSeriesRange(ctx context.Context, itr SeriesIterator, min, max int64) error
 	DeleteSeriesRangeWithPredicate(ctx context.Context, itr SeriesIterator, predicate func(name []byte, tags models.Tags) (int64, int64, bool)) error
 

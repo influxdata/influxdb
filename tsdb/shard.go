@@ -140,6 +140,9 @@ type Shard struct {
 	_engine Engine
 	index   Index
 	enabled bool
+	// deleting is set once Store.DeleteShard starts removing the shard's series.
+	// It is never cleared.
+	deleting bool
 
 	stats *ShardMetrics
 
@@ -211,6 +214,15 @@ func (s *Shard) setEnabledNoLock(enabled bool) {
 		// Disable background compactions and snapshotting
 		s._engine.SetEnabled(enabled)
 	}
+}
+
+// blockWritesForDeletion makes WritePoints, Restore and Import fail with
+// ErrShardDeletion. It returns once the calls already running have finished, so
+// no series is added to the shard after it returns.
+func (s *Shard) blockWritesForDeletion() {
+	s.mu.Lock()
+	s.deleting = true
+	s.mu.Unlock()
 }
 
 // SetNewReadersBlocked sets if new readers can access the shard. If blocked
@@ -610,28 +622,38 @@ func (s *Shard) removeMetrics(engine Engine) {
 	}
 }
 
-// closeNoLock closes the shard an removes reference to the shard from associated
-// indexes. If flush is true, the WAL is flushed and cleared before closing.
+// closeNoLock closes the shard's engine and index. If flush is true, the WAL is
+// flushed and cleared before closing. Whichever of them fails to close is kept
+// and reported, so that the failure is not taken for a closed shard and a later
+// call closes what is left. One that did close is not closed again.
 // The s.mu mutex must be held before calling closeNoLock. closeWait should always
 // be called after calling closeNoLock.
 func (s *Shard) closeNoLock(flush bool) error {
-	if s._engine == nil {
-		return nil
+	var errs []error
+	if s._engine != nil {
+		if s.metricUpdater != nil {
+			// A retry after a failed engine close gets here again with the
+			// channel already closed.
+			select {
+			case <-s.metricUpdater.closing:
+			default:
+				close(s.metricUpdater.closing)
+			}
+		}
+		if err := s._engine.Close(flush); err != nil {
+			errs = append(errs, fmt.Errorf("closing engine of shard %d at %q: %w", s.id, s.path, err))
+		} else {
+			s._engine = nil
+		}
 	}
-
-	if s.metricUpdater != nil {
-		close(s.metricUpdater.closing)
+	if s.index != nil {
+		if err := s.index.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("closing index of shard %d at %q: %w", s.id, s.path, err))
+		} else {
+			s.index = nil
+		}
 	}
-
-	err := s._engine.Close(flush)
-	if err == nil {
-		s._engine = nil
-	}
-
-	if e := s.index.Close(); e == nil {
-		s.index = nil
-	}
-	return err
+	return errors.Join(errs...)
 }
 
 // closeWait waits for goroutines and other background operations associated with this
@@ -766,6 +788,9 @@ func (s *Shard) WritePoints(ctx context.Context, points []models.Point) (rErr er
 	engine, err := s.engineNoLock()
 	if err != nil {
 		return err
+	}
+	if s.deleting {
+		return ErrShardDeletion
 	}
 
 	var writeError error
@@ -1328,6 +1353,9 @@ func (s *Shard) Restore(ctx context.Context, r io.Reader, basePath string) error
 		if s._engine == nil {
 			return closeWaitNeeded, ErrEngineClosed
 		}
+		if s.deleting {
+			return closeWaitNeeded, ErrShardDeletion
+		}
 
 		// Restore to engine.
 		if err := s._engine.Restore(r, basePath); err != nil {
@@ -1368,6 +1396,9 @@ func (s *Shard) Import(r io.Reader, basePath string) error {
 	defer s.mu.Unlock()
 	if s._engine == nil {
 		return ErrEngineClosed
+	}
+	if s.deleting {
+		return ErrShardDeletion
 	}
 
 	// Import to engine.
@@ -2012,6 +2043,12 @@ func NewMeasurementFieldSet(path string, logger *zap.Logger) (*MeasurementFieldS
 	return fs, fs.load()
 }
 
+// Close stops the background writer and, if a field changes file exists,
+// saves the in-memory set to fields.idx and removes the changes file. It may
+// be called again: a retry after a failed shard close does not close the
+// write queue twice, and repeats the save only if the changes file remains.
+// Calls must not overlap, since each save writes the same temporary file; the
+// shard's lock serializes them.
 func (fs *MeasurementFieldSet) Close() error {
 	if fs != nil && fs.changeMgr != nil {
 		fs.changeMgr.Close()
@@ -2135,8 +2172,11 @@ type writeRequest struct {
 }
 
 type measurementFieldSetChangeMgr struct {
-	mu             sync.Mutex
-	wg             sync.WaitGroup
+	mu sync.Mutex
+	wg sync.WaitGroup
+	// closeOnce closes writeRequests exactly once, so Close can be repeated
+	// when a failed shard close is retried.
+	closeOnce      sync.Once
 	writeRequests  chan writeRequest
 	changeFilePath string
 	logger         *zap.Logger
@@ -2158,9 +2198,12 @@ func (fs *MeasurementFieldSet) SetMeasurementFieldSetWriter(queueLength int, log
 	go fs.changeMgr.SaveWriter()
 }
 
+// Close stops the background writer once the write requests already queued
+// are written. It may be called more than once, and concurrently; every call
+// returns only after the writer has stopped. Saving after Close still panics.
 func (fscm *measurementFieldSetChangeMgr) Close() {
 	if fscm != nil {
-		close(fscm.writeRequests)
+		fscm.closeOnce.Do(func() { close(fscm.writeRequests) })
 		fscm.wg.Wait()
 	}
 }
