@@ -42,10 +42,11 @@ type Set map[string]struct{}
 // structs uses one path for all its elements.
 //
 // A field whose tag holds a value other than "true" is still marked secret,
-// so a bad tag never leaks a value, and is reported in the returned error.
+// so a bad tag never leaks a value, and is reported in the returned error, as
+// is a type that contains itself, whose paths cannot be listed.
 func Paths(v any, nameTag string) (Set, error) {
 	s := make(Set)
-	err := s.collect(reflect.TypeOf(v), "", nameTag, make(map[reflect.Type]bool))
+	err := s.collect(reflect.TypeOf(v), "", nameTag, false, make(map[reflect.Type]bool))
 	return s, err
 }
 
@@ -103,12 +104,16 @@ func (s Set) prune(v any, prefix string) {
 }
 
 // collect adds the secret paths under t, at prefix, to s, and returns an error
-// for each invalid tag. active holds the types being walked, so a
-// self-referencing type does not recurse forever.
-func (s Set) collect(t reflect.Type, prefix, nameTag string, active map[reflect.Type]bool) error {
+// for each invalid tag. secret marks every field of t secret, for an embedded
+// struct tagged sensitive. active holds the types being walked, to reject a
+// type that contains itself.
+func (s Set) collect(t reflect.Type, prefix, nameTag string, secret bool, active map[reflect.Type]bool) error {
 	t = structType(t)
-	if t == nil || active[t] {
+	if t == nil {
 		return nil
+	}
+	if active[t] {
+		return fmt.Errorf("redact: %v at %q contains itself", t, prefix)
 	}
 	active[t] = true
 	defer delete(active, t)
@@ -116,31 +121,42 @@ func (s Set) collect(t reflect.Type, prefix, nameTag string, active map[reflect.
 	var errs []error
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if !f.IsExported() {
+		ft := f.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		// Encoders keep the exported fields of an unexported embedded struct.
+		embedded := f.Anonymous && ft.Kind() == reflect.Struct
+		if !f.IsExported() && !embedded {
 			continue
 		}
 		name, _, _ := strings.Cut(f.Tag.Get(nameTag), ",")
 		if name == "-" {
 			continue
 		}
-		if name == "" {
-			if f.Anonymous {
-				// An untagged embedded struct: its fields sit at this level.
-				errs = append(errs, s.collect(f.Type, prefix, nameTag, active))
-				continue
-			}
-			name = f.Name
-		}
-
-		path := join(prefix, name)
+		fieldSecret := secret
 		if v, ok := f.Tag.Lookup(Tag); ok {
 			if v != "true" {
 				errs = append(errs, fmt.Errorf(`redact: %v.%s has tag %s:%q; the only value it takes is "true"`, t, f.Name, Tag, v))
 			}
-			s[path] = struct{}{}
+			fieldSecret = true
+		}
+		if name == "" && embedded {
+			// An untagged embedded struct: its fields sit at this level.
+			errs = append(errs, s.collect(ft, prefix, nameTag, fieldSecret, active))
 			continue
 		}
-		errs = append(errs, s.collect(f.Type, path, nameTag, active))
+		if name == "" {
+			name = f.Name
+		}
+		path := join(prefix, name)
+		sub := s
+		if fieldSecret {
+			// The whole field is secret; walk it only to check its tags.
+			s[path] = struct{}{}
+			sub = make(Set)
+		}
+		errs = append(errs, sub.collect(f.Type, path, nameTag, false, active))
 	}
 	return errors.Join(errs...)
 }

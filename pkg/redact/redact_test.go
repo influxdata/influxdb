@@ -111,6 +111,37 @@ func TestPaths_InvalidValue(t *testing.T) {
 		`redact: redact_test.Empty.Secret has tag sensitive:""; the only value it takes is "true"`)
 }
 
+type node struct {
+	Token string `sensitive:"true"`
+	Child *node
+}
+
+type credentials struct {
+	Token string `json:"token" sensitive:"true"`
+}
+
+type unexportedEmbed struct {
+	credentials
+}
+
+type secretEmbed struct {
+	Credentials `sensitive:"true"`
+}
+
+type secretSection struct {
+	In struct {
+		X string `json:"x" sensitive:"false"`
+	} `json:"in" sensitive:"true"`
+}
+
+func TestPaths_Edges(t *testing.T) {
+	_, err := redact.Paths(node{}, "json")
+	require.EqualError(t, err, `redact: redact_test.node at "Child" contains itself`)
+	require.Equal(t, redact.Set{"token": {}}, paths(t, unexportedEmbed{}, "json"))
+	require.Equal(t, redact.Set{"token": {}}, paths(t, secretEmbed{}, "json"))
+	require.ErrorContains(t, redact.VerifyRedactTags(secretSection{}), `sensitive:"false"`)
+}
+
 func paths(t *testing.T, v any, nameTag string) redact.Set {
 	t.Helper()
 	s, err := redact.Paths(v, nameTag)
