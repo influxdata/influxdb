@@ -1129,8 +1129,8 @@ func (f *FileStore) LastModified() time.Time {
 // TimeRange returns the minimum and maximum times across all TSM files in the FileStore.
 // Returns (math.MaxInt64, math.MinInt64) if there are no files.
 func (f *FileStore) TimeRange() (min, max int64) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
+	f.fastMu.RLock()
+	defer f.fastMu.RUnlock()
 
 	min, max = math.MaxInt64, math.MinInt64
 
