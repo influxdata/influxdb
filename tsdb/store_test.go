@@ -1026,11 +1026,17 @@ func TestStore_DeleteCompactClose_Stress(t *testing.T) {
 	t.Parallel()
 
 	const (
-		shardN        = 4
-		measurementN  = 4
-		writersPer    = 2
-		deleterN      = 4
-		seriesPerBat  = 64
+		shardN       = 4
+		measurementN = 4
+		writersPer   = 2
+		deleterN     = 4
+		seriesPerBat = 64
+		// A writer repeats its series after this many batches. That bounds what
+		// a delete has to remove: tsi1 syncs its log file once per series
+		// dropped, and where a sync is slow a delete of everything the writers
+		// had created took minutes. A writer creates the series again once a
+		// delete has dropped them, so deletes and compactions always have work.
+		batchCycle    = 2
 		overlapsWant  = 5
 		opTimeout     = time.Minute
 		closeStartRun = 50 * time.Millisecond
@@ -1133,7 +1139,7 @@ func TestStore_DeleteCompactClose_Stress(t *testing.T) {
 								points := make([]models.Point, 0, seriesPerBat)
 								for j := range seriesPerBat {
 									p, err := models.NewPoint(fmt.Sprintf("m%d", (i+j)%measurementN),
-										models.NewTags(map[string]string{"w": fmt.Sprint(j % 2), "k": fmt.Sprintf("%d-%d-%d-%d", id, w, i, j)}),
+										models.NewTags(map[string]string{"w": fmt.Sprint(j % 2), "k": fmt.Sprintf("%d-%d-%d-%d", id, w, i%batchCycle, j)}),
 										models.Fields{"v": float64(j)}, time.Unix(int64(j), 0))
 									require.NoError(t, err, "building point")
 									points = append(points, p)
