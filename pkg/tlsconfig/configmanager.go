@@ -47,10 +47,6 @@ var (
 	// not permit client authentication.
 	ErrCertificateNotClientAuth = errors.New("TLS certificate does not permit client authentication")
 
-	// ErrNotSupportedServer indicates that an operation is not supported by a server role
-	// config manager.
-	ErrNotSupportedServer = errors.New("operation not supported by server role TLS manager")
-
 	// ErrServerDial is returned when attempt is made to have a server role manager
 	// dial a connection.
 	ErrServerDial = errors.New("server TLS manager cannot Dial / DialWithDialer")
@@ -138,6 +134,9 @@ type TLSConfigManager struct {
 
 	// tlsConfig is the tls.Config object returned when needed.
 	tlsConfig *tls.Config
+
+	// certs are the certificates tlsConfig presents.
+	certs activeCertificates
 }
 
 // CAConfig configures a CA certificate pool: the PEM files to trust and whether
@@ -759,10 +758,7 @@ func (cm *TLSConfigManager) prepareConfigure(c *tlsConfigManagerConfig) (func() 
 	if !c.useTLS {
 		return func() error {
 			// Stop serving TLS before discarding the certificates.
-			cm.mu.Lock()
-			cm.config = c
-			cm.tlsConfig = nil
-			cm.mu.Unlock()
+			cm.setActiveConfig(c, nil, activeCertificates{})
 
 			if cm.clientCertLoader != nil {
 				cm.clientCertLoader.Clear()
@@ -848,7 +844,7 @@ func (cm *TLSConfigManager) prepareConfigure(c *tlsConfigManagerConfig) (func() 
 
 	// tlsConfig carries the prepared certificates themselves rather than
 	// callbacks that read the loaders. The loaders are updated one at a time by
-	// the apply function, before tlsConfig is published, so reading them could
+	// the apply function, before tlsConfig is made active, so reading them could
 	// pair a reloaded certificate with the previous tlsConfig, or a reloaded
 	// server certificate with a client certificate not yet reloaded.
 	if cm.serverCertLoader != nil {
@@ -874,14 +870,38 @@ func (cm *TLSConfigManager) prepareConfigure(c *tlsConfigManagerConfig) (func() 
 			}
 		}
 
-		cm.mu.Lock()
-		defer cm.mu.Unlock()
-		cm.config = c
-		cm.tlsConfig = tlsConfig
+		cm.setActiveConfig(c, tlsConfig, activeCertificates{
+			server: serverCert,
+			client: clientCert,
+		})
 
 		return nil
 	}, nil
 
+}
+
+// setActiveConfig makes c, tlsConfig, and the certificates tlsConfig presents
+// the active configuration of cm. A nil tlsConfig means TLS is not used. It
+// logs when a reconfiguration turns TLS on or off. Turning TLS off is logged
+// as a warning, since a configuration mistake that does it would otherwise go
+// unnoticed.
+func (cm *TLSConfigManager) setActiveConfig(c *tlsConfigManagerConfig, tlsConfig *tls.Config, certs activeCertificates) {
+	cm.mu.Lock()
+	// The first configuration comes from the constructor and is not a change.
+	initial := cm.config == nil
+	wasTLS := cm.tlsConfig != nil
+	cm.config = c
+	cm.tlsConfig = tlsConfig
+	cm.certs = certs
+	cm.mu.Unlock()
+
+	if nowTLS := tlsConfig != nil; !initial && nowTLS != wasTLS {
+		if nowTLS {
+			cm.logger.Info("TLS enabled")
+		} else {
+			cm.logger.Warn("TLS disabled, new connections will not use TLS. This can be ignored if disabling TLS was intended.")
+		}
+	}
 }
 
 // makeGetCertificate returns a tls.Config.GetCertificate callback that always
@@ -1005,37 +1025,109 @@ func (cm *TLSConfigManager) UseTLS() bool {
 	return cm.tlsConfig != nil
 }
 
+// configuredConn wraps a net.Conn object and the tls.Config object to use
+// for the server TLS handshake. This allows capturing the tls.Config at
+// connection time, then referring to it again during the handshake. Without this,
+// a race condition could occur if the TLS configuration is reloaded between the
+// initial TCP connection and the TLS handshake.
+type configuredConn struct {
+	net.Conn
+
+	// tlsConfig is the TLS configuration that the TLS handshake should use.
+	tlsConfig *tls.Config
+}
+
+// newConfiguredConn constructs a configuredConn for a given net.Conn and
+// the tls.Config for the handshake.
+func newConfiguredConn(conn net.Conn, tlsConfig *tls.Config) *configuredConn {
+	return &configuredConn{
+		Conn:      conn,
+		tlsConfig: tlsConfig,
+	}
+}
+
+// managedListener wraps a plain net.Listener and determines if an incoming
+// connection should use TLS and the tls.Config to use when the connection
+// is made.
+type managedListener struct {
+	net.Listener
+
+	// manager is the config manager to retrieve TLS configurations from.
+	manager *TLSConfigManager
+
+	// listenerTLSConfig provides a common tls.Config for all incoming connections
+	// on this listener so that session resumption works properly.
+	listenerTLSConfig *tls.Config
+}
+
+// newManagedListener creates a new managedListener wrapping l and using manager
+// to provide TLS configurations.
+func newManagedListener(l net.Listener, manager *TLSConfigManager) *managedListener {
+	return &managedListener{
+		Listener: l,
+		manager:  manager,
+		listenerTLSConfig: &tls.Config{
+			GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+				var tlsConfig *tls.Config
+
+				// The net.Conn attached to hello should be the configuredConn created
+				// at TCP connection time. Attempt to get its tls.Config.
+				if cc, ok := hello.Conn.(*configuredConn); ok {
+					tlsConfig = cc.tlsConfig
+				} else {
+					// It's impossible to get here if Accept is implemented properly.
+					// Use the manager's current config as a fallback.
+					manager.logger.Warn("GetConfigForClient: Connection is not configured. Defaulting to current TLS configuration.",
+						zap.String("localAddr", hello.Conn.LocalAddr().String()),
+						zap.String("remoteAddr", hello.Conn.RemoteAddr().String()))
+					tlsConfig = manager.TLSConfig()
+				}
+				if tlsConfig == nil {
+					return nil, fmt.Errorf("%s: server TLS handshake: %w", manager.usage, ErrNoTLSConfig)
+				}
+
+				return tlsConfig, nil
+			},
+		},
+	}
+}
+
+// Accept handles incoming connections on ml and determines if they should use TLS.
+// If TLS is enabled, the currently active TLS configuration is bound to the new
+// connection for use during the TLS handshake. This avoids race conditions when
+// the TLSConfigManager is reconfigured between Accept and the TLS handshake.
+func (ml *managedListener) Accept() (net.Conn, error) {
+	conn, err := ml.Listener.Accept()
+	if err != nil {
+		return conn, err
+	}
+	if tlsConfig := ml.manager.TLSConfig(); tlsConfig != nil {
+		// We can't clone listenerTLSConfig and stick tlsConfig in its GetConfigForClient
+		// method because that will cause session resumption to break because it's not
+		// a common tls.Config across connections. We must use a configuredConn to
+		// bundle the connection with its TLS config.
+		return tls.Server(newConfiguredConn(conn, tlsConfig), ml.listenerTLSConfig), nil
+	}
+	return conn, nil
+}
+
 // Return a net.Listener for network and address based on current configuration.
 //
-// When TLS is enabled the listener resolves its configuration on each
-// connection, so a manager reconfigured through PrepareReconfigure takes effect
-// on the next connection without the listener being rebound. Connections that
-// are already established keep the configuration they handshook with. Whether
-// the listener is TLS at all is fixed here, when the socket is bound, which is
-// why PrepareReconfigure refuses to change useTLS for a server.
+// The listener resolves its configuration on each connection when it is
+// accepted, including whether the connection uses TLS at all. A manager
+// reconfigured through PrepareReconfigure takes effect on the next accepted
+// connection without the listener being rebound. Connections that are already
+// accepted keep the mode and TLS configuration they were accepted with.
 func (cm *TLSConfigManager) Listen(network, address string) (net.Listener, error) {
 	if !cm.role.IsServerRole() {
 		return nil, fmt.Errorf("%s: %w", cm.usage, ErrClientListen)
 	}
 
-	if !cm.UseTLS() {
-		return net.Listen(network, address)
+	l, err := net.Listen(network, address)
+	if err != nil {
+		return nil, err
 	}
-
-	// This config carries only the callback; the configuration it returns is
-	// what serves each connection. Session ticket keys are read from this outer
-	// config rather than from the returned one, so they stay stable across
-	// connections and session resumption is unaffected.
-	return tls.Listen(network, address, &tls.Config{
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			if tlsConfig := cm.TLSConfig(); tlsConfig != nil {
-				return tlsConfig, nil
-			}
-			// Unreachable while a server cannot turn useTLS off, but failing
-			// the handshake beats serving a connection with no configuration.
-			return nil, fmt.Errorf("%s: %w", cm.usage, ErrNoTLSConfig)
-		},
-	})
+	return newManagedListener(l, cm), nil
 }
 
 // Dial a remote for network and addressing using the current configuration.
@@ -1114,13 +1206,6 @@ func (cm *TLSConfigManager) PrepareReconfigure(opts ...TLSConfigManagerOpt) (fun
 	c := cm.copyCurrentConfig()
 	for _, o := range opts {
 		o(c)
-	}
-
-	// We cannot currently change some options when the server role is used.
-	if cm.role.IsServerRole() {
-		if c.useTLS != cm.UseTLS() {
-			return nil, fmt.Errorf("%s: changing TLS enabled to %t: %w", cm.usage, c.useTLS, ErrNotSupportedServer)
-		}
 	}
 
 	return cm.prepareConfigure(c)

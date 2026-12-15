@@ -3,6 +3,8 @@ package httpd_test
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
@@ -23,69 +25,93 @@ func TestService_VerifyReloadedConfig(t *testing.T) {
 	require.NoError(t, certMonitor.Open())
 	defer th.CheckedClose(t, certMonitor)()
 
+	t.Run("reload before Open returns error", func(t *testing.T) {
+		// Without Open there is no TLS manager to reconfigure.
+		s := httpd.NewService(httpd.Config{HTTPSEnabled: false}, certMonitor)
+		s.WithLogger(zap.NewNop())
+
+		applyFunc, err := s.PrepareReloadConfig(httpd.Config{HTTPSEnabled: false})
+		require.EqualError(t, err, "httpd: no TLS manager available")
+		require.Nil(t, applyFunc)
+	})
+
 	t.Run("HTTPS disabled, no change", func(t *testing.T) {
-		// Create service with HTTPS disabled
-		config := httpd.Config{
+		s := openService(t, httpd.Config{
+			BindAddress:  "localhost:",
 			HTTPSEnabled: false,
-		}
-		s := httpd.NewService(config, certMonitor)
-		s.WithLogger(zap.NewNop())
+		})
+		requirePlaintextPing(t, s.Addr())
 
-		// Verify reload with HTTPS still disabled
-		newConfig := httpd.Config{
-			HTTPSEnabled: false,
-		}
-		applyFunc, err := s.PrepareReloadConfig(newConfig)
+		applyFunc, err := s.PrepareReloadConfig(httpd.Config{HTTPSEnabled: false})
 		require.NoError(t, err)
-		require.Nil(t, applyFunc, "no apply function should be returned when HTTPS is disabled")
+		require.NotNil(t, applyFunc, "apply function should be returned for successful verification")
+		require.NoError(t, applyFunc())
+
+		requirePlaintextPing(t, s.Addr())
 	})
 
-	t.Run("HTTPS enabled to disabled returns error", func(t *testing.T) {
-		// Create certificates for initial service
+	t.Run("HTTPS enabled to disabled", func(t *testing.T) {
 		ss := selfsigned.NewSelfSignedCert(t)
-
-		// Create service with HTTPS enabled
-		config := httpd.Config{
+		s := openService(t, httpd.Config{
+			BindAddress:      "localhost:",
 			HTTPSEnabled:     true,
 			HTTPSCertificate: ss.CertPath,
 			HTTPSPrivateKey:  ss.KeyPath,
-		}
-		s := httpd.NewService(config, certMonitor)
-		s.WithLogger(zap.NewNop())
+		})
+		requireServingCertSerial(t, s, loadCertSerial(t, ss.CertPath, ss.KeyPath))
+		requirePlaintextRejected(t, s.Addr())
 
-		// Open service to initialize certLoader
-		require.NoError(t, s.Open())
-		defer th.CheckedClose(t, s)()
+		applyFunc, err := s.PrepareReloadConfig(httpd.Config{HTTPSEnabled: false})
+		require.NoError(t, err)
+		require.NotNil(t, applyFunc, "apply function should be returned for successful verification")
 
-		// Try to verify reload with HTTPS disabled
-		newConfig := httpd.Config{
-			HTTPSEnabled: false,
-		}
-		applyFunc, err := s.PrepareReloadConfig(newConfig)
-		require.ErrorContains(t, err, "cannot change https-enabled on a running server")
-		require.Nil(t, applyFunc)
+		// Preparing only validates.
+		requireServingCertSerial(t, s, loadCertSerial(t, ss.CertPath, ss.KeyPath))
+
+		require.NoError(t, applyFunc())
+
+		// The listener was not rebound, but new connections are now plaintext.
+		requirePlaintextPing(t, s.Addr())
 	})
 
-	t.Run("HTTPS disabled to enabled returns error", func(t *testing.T) {
-		// Create service with HTTPS disabled
-		config := httpd.Config{
+	t.Run("HTTPS disabled to enabled", func(t *testing.T) {
+		s := openService(t, httpd.Config{
+			BindAddress:  "localhost:",
 			HTTPSEnabled: false,
-		}
-		s := httpd.NewService(config, certMonitor)
-		s.WithLogger(zap.NewNop())
+		})
+		requirePlaintextPing(t, s.Addr())
 
-		// Create certificates for reload attempt
 		ss := selfsigned.NewSelfSignedCert(t)
-
-		// Try to verify reload with HTTPS enabled
-		newConfig := httpd.Config{
+		applyFunc, err := s.PrepareReloadConfig(httpd.Config{
 			HTTPSEnabled:     true,
 			HTTPSCertificate: ss.CertPath,
 			HTTPSPrivateKey:  ss.KeyPath,
-		}
-		applyFunc, err := s.PrepareReloadConfig(newConfig)
-		require.ErrorContains(t, err, "cannot change https-enabled on a running server")
+		})
+		require.NoError(t, err)
+		require.NotNil(t, applyFunc, "apply function should be returned for successful verification")
+
+		// Preparing only validates.
+		requirePlaintextPing(t, s.Addr())
+
+		require.NoError(t, applyFunc())
+
+		// The listener was not rebound, but new connections now require TLS.
+		requireServingCertSerial(t, s, loadCertSerial(t, ss.CertPath, ss.KeyPath))
+		requirePlaintextRejected(t, s.Addr())
+	})
+
+	t.Run("HTTPS disabled to enabled without certificate returns error", func(t *testing.T) {
+		s := openService(t, httpd.Config{
+			BindAddress:  "localhost:",
+			HTTPSEnabled: false,
+		})
+
+		applyFunc, err := s.PrepareReloadConfig(httpd.Config{HTTPSEnabled: true})
+		require.ErrorIs(t, err, tlsconfig.ErrCertificateEmpty)
 		require.Nil(t, applyFunc)
+
+		// A failed reload leaves the listener serving plaintext.
+		requirePlaintextPing(t, s.Addr())
 	})
 
 	t.Run("HTTPS enabled, valid certificate reload", func(t *testing.T) {
@@ -258,6 +284,162 @@ func TestService_VerifyReloadedConfig(t *testing.T) {
 	})
 }
 
+// TestService_Diagnostics_Reload checks that the service's diagnostics report
+// the configuration it is running with: TLS settings changed by a successful
+// reload, and the original value of everything else.
+func TestService_Diagnostics_Reload(t *testing.T) {
+	ss := selfsigned.NewSelfSignedCert(t)
+	httpsOff := httpd.Config{
+		Enabled:      true,
+		BindAddress:  "localhost:",
+		HTTPSEnabled: false,
+	}
+	httpsOn := httpsOff
+	httpsOn.HTTPSEnabled = true
+	httpsOn.HTTPSCertificate = ss.CertPath
+	httpsOn.HTTPSPrivateKey = ss.KeyPath
+
+	// diagnostics returns the service's diagnostics row keyed by column.
+	diagnostics := func(t *testing.T, s *httpd.Service) map[string]any {
+		t.Helper()
+		d, err := s.Diagnostics()
+		require.NoError(t, err)
+		require.NotNil(t, d)
+		require.Len(t, d.Rows, 1)
+		require.Len(t, d.Rows[0], len(d.Columns))
+		row := make(map[string]any, len(d.Columns))
+		for i, col := range d.Columns {
+			row[col] = d.Rows[0][i]
+		}
+		return row
+	}
+
+	reload := func(t *testing.T, s *httpd.Service, c httpd.Config) {
+		t.Helper()
+		apply, err := s.PrepareReloadConfig(c)
+		require.NoError(t, err)
+		require.NotNil(t, apply)
+		require.NoError(t, apply())
+	}
+
+	t.Run("before Open reports the config", func(t *testing.T) {
+		certMonitor := tlsconfig.NewTLSCertMonitor()
+		require.NoError(t, certMonitor.Open())
+		defer th.CheckedClose(t, certMonitor)()
+
+		s := httpd.NewService(httpsOn, certMonitor)
+		row := diagnostics(t, s)
+		require.Equal(t, true, row["https-enabled"])
+		// Only the TLS manager knows these, and Open creates it.
+		require.NotContains(t, row, "https-certificate")
+		require.NotContains(t, row, "https-certificate-serial")
+	})
+
+	t.Run("reload updates TLS settings", func(t *testing.T) {
+		s := openService(t, httpsOff)
+		before := diagnostics(t, s)
+		require.Equal(t, false, before["https-enabled"])
+		require.Equal(t, false, before["https-insecure-certificate"])
+		require.Equal(t, false, before["https-ignore-sanity-checks"])
+		// Settings that describe TLS in use are empty while TLS is off.
+		require.Equal(t, "", before["https-client-auth-type"])
+		require.Equal(t, "", before["https-client-ca-paths"])
+		require.Equal(t, false, before["https-client-ca-include-system"])
+		require.Equal(t, "", before["https-certificate"])
+		require.Equal(t, "", before["https-certificate-serial"])
+
+		reloaded := httpsOn
+		reloaded.HTTPSInsecureCertificate = true
+		reloaded.HTTPSIgnoreSanityChecks = true
+		reload(t, s, reloaded)
+
+		after := diagnostics(t, s)
+		require.Equal(t, true, after["https-enabled"])
+		require.Equal(t, true, after["https-insecure-certificate"])
+		require.Equal(t, true, after["https-ignore-sanity-checks"])
+		require.Equal(t, tls.NoClientCert.String(), after["https-client-auth-type"])
+		// Clients are not verified, so no client CA is in effect.
+		require.Equal(t, "", after["https-client-ca-paths"])
+		require.Equal(t, false, after["https-client-ca-include-system"])
+		require.Equal(t, ss.CertPath, after["https-certificate"])
+		require.Equal(t, loadCertSerial(t, ss.CertPath, ss.KeyPath).String(), after["https-certificate-serial"])
+
+		reload(t, s, httpsOff)
+		require.Equal(t, before, diagnostics(t, s))
+	})
+
+	t.Run("client authentication and certificate", func(t *testing.T) {
+		auth := toml.TlsClientAuthType(tls.RequireAndVerifyClientCert)
+		mtls := httpsOn
+		mtls.HTTPSClientAuthType = &auth
+		mtls.HTTPSClientCA = &tlsconfig.CAConfig{Paths: []string{ss.CACertPath}}
+
+		s := openService(t, mtls)
+		row := diagnostics(t, s)
+		require.Equal(t, tls.RequireAndVerifyClientCert.String(), row["https-client-auth-type"])
+		require.Equal(t, ss.CACertPath, row["https-client-ca-paths"])
+		require.Equal(t, false, row["https-client-ca-include-system"])
+		require.Equal(t, ss.CertPath, row["https-certificate"])
+		require.Equal(t, loadCertSerial(t, ss.CertPath, ss.KeyPath).String(), row["https-certificate-serial"])
+
+		// A reload to another certificate reports it.
+		ssB := selfsigned.NewSelfSignedCert(t)
+		reloaded := mtls
+		reloaded.HTTPSCertificate = ssB.CertPath
+		reloaded.HTTPSPrivateKey = ssB.KeyPath
+		reload(t, s, reloaded)
+
+		row = diagnostics(t, s)
+		require.Equal(t, ssB.CertPath, row["https-certificate"])
+		require.Equal(t, loadCertSerial(t, ssB.CertPath, ssB.KeyPath).String(), row["https-certificate-serial"])
+		require.Equal(t, tls.RequireAndVerifyClientCert.String(), row["https-client-auth-type"])
+	})
+
+	t.Run("reload keeps settings that do not reload", func(t *testing.T) {
+		s := openService(t, httpsOff)
+		before := diagnostics(t, s)
+
+		// Only TLS settings reload. The rest keep the values the service was
+		// created with, which are the ones actually in effect.
+		reloaded := httpsOff
+		reloaded.BindAddress = "localhost:9999"
+		reloaded.MaxRowLimit = 42
+		reloaded.MaxConnectionLimit = 7
+		reloaded.AccessLogPath = "/tmp/access.log"
+		reloaded.FluxEnabled = true
+		reload(t, s, reloaded)
+
+		require.Equal(t, before, diagnostics(t, s))
+	})
+
+	t.Run("failed reload leaves settings unchanged", func(t *testing.T) {
+		s := openService(t, httpsOff)
+		before := diagnostics(t, s)
+
+		bad := httpsOn
+		bad.HTTPSCertificate = "/nonexistent/cert.pem"
+		bad.HTTPSPrivateKey = "/nonexistent/key.pem"
+		apply, err := s.PrepareReloadConfig(bad)
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		require.Nil(t, apply)
+
+		require.Equal(t, before, diagnostics(t, s))
+	})
+
+	t.Run("disabled service reports only enabled", func(t *testing.T) {
+		certMonitor := tlsconfig.NewTLSCertMonitor()
+		require.NoError(t, certMonitor.Open())
+		defer th.CheckedClose(t, certMonitor)()
+
+		disabled := httpsOn
+		disabled.Enabled = false
+		d, err := httpd.NewService(disabled, certMonitor).Diagnostics()
+		require.NoError(t, err)
+		require.Equal(t, []string{"enabled"}, d.Columns)
+		require.Equal(t, [][]any{{false}}, d.Rows)
+	})
+}
+
 // TestService_Open_ClientCertAuth verifies that, when configured with a client
 // auth type and a client CA, the httpd service enforces mutual TLS: a client
 // presenting a certificate signed by the configured CA is authenticated, while
@@ -362,6 +544,37 @@ func pingHTTPS(t *testing.T, addr net.Addr, client *http.Client) *http.Response 
 	require.NoError(t, err)
 	t.Cleanup(func() { resp.Body.Close() })
 	return resp
+}
+
+// plaintextClient returns an *http.Client that opens a new connection for every
+// request, so each request sees the listener's current TLS setting.
+func plaintextClient() *http.Client {
+	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+}
+
+// requirePlaintextPing verifies the service answers GET /ping over plaintext HTTP.
+func requirePlaintextPing(t *testing.T, addr net.Addr) {
+	t.Helper()
+	resp, err := plaintextClient().Get(fmt.Sprintf("http://%s/ping", addr))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	defer th.CheckedClose(t, resp.Body)()
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+	require.Nil(t, resp.TLS)
+}
+
+// requirePlaintextRejected verifies the service refuses a plaintext HTTP request
+// because it is serving TLS.
+func requirePlaintextRejected(t *testing.T, addr net.Addr) {
+	t.Helper()
+	resp, err := plaintextClient().Get(fmt.Sprintf("http://%s/ping", addr))
+	require.NoError(t, err, "a TLS server answers a plaintext request with a 400")
+	require.NotNil(t, resp)
+	defer th.CheckedClose(t, resp.Body)()
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, "Client sent an HTTP request to an HTTPS server.\n", string(body))
 }
 
 // requireServingCertSerial verifies the service is serving TLS with the expected certificate serial.

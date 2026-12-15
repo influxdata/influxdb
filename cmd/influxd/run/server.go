@@ -124,9 +124,6 @@ type Server struct {
 	// httpAPIAddr is the host:port combination for the main HTTP API for querying and writing data
 	httpAPIAddr string
 
-	// httpUseTLS specifies if we should use a TLS connection to the http servers
-	httpUseTLS bool
-
 	config *Config
 }
 
@@ -206,7 +203,6 @@ func NewServer(c *Config, buildInfo *BuildInfo) (*Server, error) {
 		certMonitor: tlsconfig.NewTLSCertMonitor(),
 
 		httpAPIAddr: c.HTTPD.BindAddress,
-		httpUseTLS:  c.HTTPD.HTTPSEnabled,
 
 		config: c,
 	}
@@ -366,6 +362,10 @@ func (s *Server) appendHTTPDService(c httpd.Config, certMonitor *tlsconfig.TLSCe
 
 	s.HttpdService = srv
 	s.Services = append(s.Services, srv)
+
+	// Replace the startup config's httpd diagnostics with the service's, which
+	// include TLS settings changed by a reload.
+	s.Monitor.RegisterDiagnosticsClient("config-httpd", srv)
 	return nil
 }
 
