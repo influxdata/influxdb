@@ -304,7 +304,7 @@ func (p *Partition) deleteNonManifestFiles(m *Manifest) (rErr error) {
 			continue
 		}
 
-		if err := os.RemoveAll(filename); err != nil {
+		if err := os.RemoveAll(filepath.Join(p.path, filename)); err != nil {
 			return err
 		}
 	}

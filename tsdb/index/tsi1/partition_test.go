@@ -74,6 +74,26 @@ func TestPartition_Open(t *testing.T) {
 	}
 }
 
+func TestPartition_Open_RemovesStaleFilesFromPartitionDir(t *testing.T) {
+	sfile := MustOpenSeriesFile(t)
+	t.Cleanup(func() { sfile.Close() })
+
+	p := MustOpenPartition(t, sfile.SeriesFile)
+	t.Cleanup(func() { p.Close() })
+
+	// Not in the MANIFEST, so reopen should delete it.
+	stalePath := filepath.Join(p.Path(), "MANIFEST1938224951")
+	require.NoError(t, os.WriteFile(stalePath, nil, 0o600))
+
+	// The old code resolved the name against cwd, so move cwd away from the partition.
+	t.Chdir(t.TempDir())
+
+	require.NoError(t, p.Reopen())
+
+	_, err := os.Stat(stalePath)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestPartition_Manifest(t *testing.T) {
 	t.Run("current MANIFEST", func(t *testing.T) {
 		sfile := MustOpenSeriesFile(t)
