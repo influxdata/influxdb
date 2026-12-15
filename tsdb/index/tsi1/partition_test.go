@@ -81,16 +81,17 @@ func TestPartition_Open_RemovesStaleFilesFromPartitionDir(t *testing.T) {
 	p := MustOpenPartition(t, sfile.SeriesFile)
 	t.Cleanup(func() { p.Close() })
 
-	// Leftover file not tracked in the manifest.
+	// Not in the MANIFEST, so reopen should delete it.
 	stalePath := filepath.Join(p.Path(), "MANIFEST1938224951")
 	require.NoError(t, os.WriteFile(stalePath, nil, 0o600))
 
+	// The old code resolved the name against cwd, so move cwd away from the partition.
 	t.Chdir(t.TempDir())
 
 	require.NoError(t, p.Reopen())
 
 	_, err := os.Stat(stalePath)
-	require.ErrorIs(t, err, os.ErrNotExist, "stale file should have been removed from the partition dir")
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestPartition_Manifest(t *testing.T) {
