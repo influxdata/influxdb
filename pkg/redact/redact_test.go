@@ -140,6 +140,51 @@ func TestPaths_Edges(t *testing.T) {
 	require.Equal(t, redact.Set{"token": {}}, paths(t, unexportedEmbed{}, "json"))
 	require.Equal(t, redact.Set{"token": {}}, paths(t, secretEmbed{}, "json"))
 	require.ErrorContains(t, redact.VerifyRedactTags(secretSection{}), `sensitive:"false"`)
+
+	// A container that holds itself holds no fields, and must not hang.
+	type loop []loop
+	require.Empty(t, paths(t, struct{ L loop }{}, "json"))
+
+	// json:"-," names a field "-" rather than omitting it, and a name
+	// encoding/json rejects gives way to the Go name.
+	type dash struct {
+		//lint:ignore SA5008 the literal name "-" is under test
+		S string `json:"-," sensitive:"true"`
+		Q string `json:"'q'" sensitive:"true"`
+	}
+	b, err := json.Marshal(dash{S: "x", Q: "y"})
+	require.NoError(t, err)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(b, &m))
+	paths(t, dash{}, "json").Prune(m)
+	require.Empty(t, m)
+
+	// A field that is secret as a whole may contain itself.
+	type secretNode struct {
+		Token string      `json:"token" sensitive:"true"`
+		Child *secretNode `json:"child" sensitive:"true"`
+	}
+	require.Equal(t, redact.Set{"token": {}, "child": {}}, paths(t, secretNode{}, "json"))
+
+	// A path cannot name map keys: a secret under a map is an error, and a
+	// map field tagged sensitive is not.
+	type inMap struct {
+		M map[string]credentials `json:"m"`
+	}
+	_, err = redact.Paths(inMap{}, "json")
+	require.ErrorContains(t, err, "holds secrets under a map")
+	type secretMap struct {
+		M map[string]credentials `json:"m" sensitive:"true"`
+	}
+	require.Equal(t, redact.Set{"m": {}}, paths(t, secretMap{}, "json"))
+
+	// Tags under a map are checked.
+	type badInMap struct {
+		M map[string]struct {
+			X string `sensitive:"yes"`
+		} `sensitive:"true"`
+	}
+	require.ErrorContains(t, redact.VerifyRedactTags(badInMap{}), `sensitive:"yes"`)
 }
 
 func paths(t *testing.T, v any, nameTag string) redact.Set {

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"unicode"
 )
 
 // Tag is the struct tag key that marks a field secret, as Tag:"true".
@@ -43,7 +44,8 @@ type Set map[string]struct{}
 //
 // A field whose tag holds a value other than "true" is still marked secret,
 // so a bad tag never leaks a value, and is reported in the returned error, as
-// is a type that contains itself, whose paths cannot be listed.
+// are a type that contains itself and a secret under a map, whose paths cannot
+// be listed; tag the field holding either sensitive instead.
 func Paths(v any, nameTag string) (Set, error) {
 	s := make(Set)
 	err := s.collect(reflect.TypeOf(v), "", nameTag, false, make(map[reflect.Type]bool))
@@ -51,8 +53,9 @@ func Paths(v any, nameTag string) (Set, error) {
 }
 
 // VerifyRedactTags reports every field in the type of v whose Tag holds a
-// value other than "true". It checks fields under any name, including ones an
-// encoder would skip, so call it from a test of each config root.
+// value other than "true", every type that contains itself, and every secret
+// under a map. It checks fields under any name, including ones an encoder
+// would skip, so call it from a test of each config root.
 func VerifyRedactTags(v any) error {
 	_, err := Paths(v, "")
 	return err
@@ -60,13 +63,12 @@ func VerifyRedactTags(v any) error {
 
 // Has reports whether path, or a path enclosing it, is secret.
 func (s Set) Has(path string) bool {
-	const PATH_SEP string = "."
 	for {
 		if _, ok := s[path]; ok {
 			return true
 		}
 
-		cutString, _, isPath := strings.CutLast(path, PATH_SEP)
+		cutString, _, isPath := strings.CutLast(path, ".")
 		if !isPath {
 			return false
 		}
@@ -104,16 +106,27 @@ func (s Set) prune(v any, prefix string) {
 }
 
 // collect adds the secret paths under t, at prefix, to s, and returns an error
-// for each invalid tag. secret marks every field of t secret, for an embedded
-// struct tagged sensitive. active holds the types being walked, to reject a
-// type that contains itself.
+// for each invalid tag. A nil s only checks tags, under a field already
+// secret. secret marks every field of t secret, for an embedded struct tagged
+// sensitive. active holds the types being walked, to reject a type that
+// contains itself.
 func (s Set) collect(t reflect.Type, prefix, nameTag string, secret bool, active map[reflect.Type]bool) error {
-	t = structType(t)
-	if t == nil {
+	t, inMap := structType(t)
+	if t == nil || (s == nil && active[t]) {
+		// A type already being walked has its tags checked there.
 		return nil
 	}
 	if active[t] {
 		return fmt.Errorf("redact: %v at %q contains itself", t, prefix)
+	}
+	if inMap && s != nil {
+		// A path cannot name map keys, so a map must hold no secret.
+		m := make(Set)
+		err := m.collect(t, prefix, nameTag, secret, active)
+		if len(m) > 0 {
+			err = errors.Join(err, fmt.Errorf("redact: %v at %q holds secrets under a map; tag the map field %s instead", t, prefix, Tag))
+		}
+		return err
 	}
 	active[t] = true
 	defer delete(active, t)
@@ -130,9 +143,14 @@ func (s Set) collect(t reflect.Type, prefix, nameTag string, secret bool, active
 		if !f.IsExported() && !embedded {
 			continue
 		}
-		name, _, _ := strings.Cut(f.Tag.Get(nameTag), ",")
-		if name == "-" {
+		// Only a bare "-" omits a field; "-," names it "-".
+		tag := f.Tag.Get(nameTag)
+		if tag == "-" {
 			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if nameTag == "json" && !validJSONName(name) {
+			name = "" // encoding/json falls back to the Go name.
 		}
 		fieldSecret := secret
 		if v, ok := f.Tag.Lookup(Tag); ok {
@@ -153,24 +171,36 @@ func (s Set) collect(t reflect.Type, prefix, nameTag string, secret bool, active
 		sub := s
 		if fieldSecret {
 			// The whole field is secret; walk it only to check its tags.
-			s[path] = struct{}{}
-			sub = make(Set)
+			if s != nil {
+				s[path] = struct{}{}
+			}
+			sub = nil
 		}
 		errs = append(errs, sub.collect(f.Type, path, nameTag, false, active))
 	}
 	return errors.Join(errs...)
 }
 
-// structType returns the struct type t holds, through pointers, slices and
-// arrays, or nil if it holds none.
-func structType(t reflect.Type) reflect.Type {
-	for t != nil && (t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array) {
+// structType returns the struct type t holds, through pointers, slices,
+// arrays and map values, or nil if it holds none, as a container that holds
+// itself does not. inMap reports whether the way to it passes a map.
+func structType(t reflect.Type) (_ reflect.Type, inMap bool) {
+	seen := map[reflect.Type]bool{}
+	for t != nil && !seen[t] {
+		switch t.Kind() {
+		case reflect.Map:
+			inMap = true
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+		default:
+			if t.Kind() != reflect.Struct {
+				return nil, false
+			}
+			return t, inMap
+		}
+		seen[t] = true
 		t = t.Elem()
 	}
-	if t == nil || t.Kind() != reflect.Struct {
-		return nil
-	}
-	return t
+	return nil, false
 }
 
 func join(prefix, name string) string {
@@ -178,4 +208,19 @@ func join(prefix, name string) string {
 		return name
 	}
 	return prefix + "." + name
+}
+
+// validJSONName reports whether encoding/json accepts name from a tag, as its
+// isValidTag does: letters, digits and punctuation other than quotes and
+// backslash.
+func validJSONName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range name {
+		if !strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c) && !unicode.IsLetter(c) && !unicode.IsDigit(c) {
+			return false
+		}
+	}
+	return true
 }
