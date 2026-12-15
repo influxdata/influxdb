@@ -745,3 +745,123 @@ async fn fail_next_with_retries() {
         "Total should be 3 calls (2 from first get + 1 from second get)"
     );
 }
+
+/// An object store whose first GET answers and then fails while the body is
+/// read, like a download that drops after the response headers. Later GETs
+/// pass through.
+#[derive(Debug)]
+struct FirstBodyFailsStore {
+    inner: Arc<dyn ObjectStore>,
+    gets: std::sync::atomic::AtomicUsize,
+}
+
+impl std::fmt::Display for FirstBodyFailsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FirstBodyFailsStore({})", self.inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for FirstBodyFailsStore {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> Result<PutResult> {
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: object_store::PutMultipartOptions,
+    ) -> Result<Box<dyn object_store::MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
+        let result = self.inner.get_opts(location, options).await?;
+        if self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Ok(result);
+        }
+        let error = ObjectStoreError::Generic {
+            store: "FirstBodyFailsStore",
+            source: "connection reset while reading the body".into(),
+        };
+        Ok(GetResult {
+            payload: object_store::GetResultPayload::Stream(
+                futures::stream::once(async move { Err(error) }).boxed(),
+            ),
+            ..result
+        })
+    }
+
+    async fn delete(&self, location: &Path) -> Result<()> {
+        self.inner.delete(location).await
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy(&self, from: &Path, to: &Path) -> Result<()> {
+        self.inner.copy(from, to).await
+    }
+
+    async fn copy_if_not_exists(&self, from: &Path, to: &Path) -> Result<()> {
+        self.inner.copy_if_not_exists(from, to).await
+    }
+}
+
+// A body that fails after the GET itself succeeded is retried with a fresh GET.
+#[tokio::test]
+async fn get_bytes_with_retries_retries_a_failed_body_read() {
+    let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let path = Path::from("body.txt");
+    inner
+        .put(&path, PutPayload::from("test data"))
+        .await
+        .expect("setup: direct put to InMemory should succeed");
+    let store = Arc::new(FirstBodyFailsStore {
+        inner,
+        gets: Default::default(),
+    });
+
+    let (meta, bytes) = (Arc::clone(&store) as Arc<dyn ObjectStore>)
+        .get_bytes_with_retries(&path, "test context".to_string(), test_retry_params(3))
+        .await
+        .expect("the second GET's body reads");
+
+    assert_eq!(bytes, "test data");
+    assert_eq!(meta.location, path);
+    assert_eq!(
+        store.gets.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "one GET whose body failed, and one that read"
+    );
+}
+
+// With no retries left, the body failure is returned, not swallowed.
+#[tokio::test]
+async fn get_bytes_with_retries_returns_a_body_failure_when_retries_run_out() {
+    let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let path = Path::from("body.txt");
+    inner
+        .put(&path, PutPayload::from("test data"))
+        .await
+        .expect("setup: direct put to InMemory should succeed");
+    let store: Arc<dyn ObjectStore> = Arc::new(FirstBodyFailsStore {
+        inner,
+        gets: Default::default(),
+    });
+
+    store
+        .get_bytes_with_retries(&path, "test context".to_string(), test_retry_params(0))
+        .await
+        .expect_err("the only GET's body fails");
+}

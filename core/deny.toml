@@ -19,7 +19,6 @@ ignore = [
     # lru is a dependency of aws-sdk-s3 and there is no update available yet
     "RUSTSEC-2026-0002",
 ]
-git-fetch-with-cli = true
 
 [licenses]
 version = 2
