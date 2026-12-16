@@ -141,6 +141,13 @@ func (cmd *Command) logEnvVarDiagnostics(log *zap.Logger, appliedEnvVars []strin
 	}
 }
 
+// logTLSWarnings logs [tls] settings that load but are insecure or have no effect.
+func logTLSWarnings(log *zap.Logger, c *Config) {
+	for _, warning := range c.TLS.Warnings() {
+		log.Warn("TLS configuration warning", zap.String("section", "tls"), zap.String("warning", warning))
+	}
+}
+
 // Run parses the config from args and runs the server.
 func (cmd *Command) Run(args ...string) error {
 	options, config, appliedEnvVars, err := cmd.LoadConfig(args...)
@@ -191,6 +198,8 @@ func (cmd *Command) Run(args ...string) error {
 	// environment variable overrides were applied (and which were set but did
 	// not match any config field).
 	cmd.logEnvVarDiagnostics(cmd.Logger, appliedEnvVars)
+
+	logTLSWarnings(cmd.Logger, config)
 
 	// Write the PID file.
 	if err := cmd.writePIDFile(options.PIDFile); err != nil {
