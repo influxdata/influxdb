@@ -491,10 +491,10 @@ func (s *Shard) LastModifiedWithErr() (time.Time, error) {
 	return engine.LastModified(), nil
 }
 
-// TimeRange returns the minimum and maximum timestamps of the points in the
-// shard, including points that are only in the cache. It returns
-// (math.MaxInt64, math.MinInt64) if there are no points, and an error if the
-// shard is closed or disabled.
+// TimeRange returns timestamp bounds across the shard's cache and TSM files.
+// TSM bounds may include tombstoned points, and concurrent writes may be missed.
+// It returns (math.MaxInt64, math.MinInt64) when the cache and TSM file set are
+// empty, and an error if the shard is closed or disabled.
 //
 // The shard's lock is held throughout, so that the engine cannot be closed
 // part way through and yield a range that is missing points. Closing the shard
