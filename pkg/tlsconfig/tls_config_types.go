@@ -182,6 +182,7 @@ var curveRequiresTLS13 = map[Curve]bool{
 	Curve(tls.X25519MLKEM768):     true,
 	Curve(tls.SecP256r1MLKEM768):  true,
 	Curve(tls.SecP384r1MLKEM1024): true,
+	Curve(tls.MLKEM1024):          true,
 }
 
 func unknownVersion(name string) error {

@@ -187,7 +187,7 @@ func TestConfig_ValidateErrors(t *testing.T) {
 			name:   "post-quantum only with the default min version",
 			config: Config{Curves: []Curve{Curve(tls.X25519MLKEM768)}},
 			err:    ErrCurvesRequireTLS13,
-			errMsg: `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves X25519MLKEM768`,
+			errMsg: `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves X25519MLKEM768, or add a curve usable before TLS 1.3`,
 		},
 		{
 			name: "post-quantum only with TLS 1.2 allowed",
@@ -196,7 +196,41 @@ func TestConfig_ValidateErrors(t *testing.T) {
 				Curves:     []Curve{Curve(tls.SecP256r1MLKEM768), Curve(tls.SecP384r1MLKEM1024)},
 			},
 			err:    ErrCurvesRequireTLS13,
-			errMsg: `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves SecP256r1MLKEM768, SecP384r1MLKEM1024`,
+			errMsg: `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves SecP256r1MLKEM768, SecP384r1MLKEM1024, or add a curve usable before TLS 1.3`,
+		},
+		{
+			name: "post-quantum only with a TLS 1.2 max version",
+			config: Config{
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
+			},
+			err:    ErrCurvesRequireTLS13,
+			errMsg: `every configured curve requires TLS 1.3, but max-version is TLS1.2: remove max-version and set min-version = "TLS1.3" to use curves X25519MLKEM768, or add a curve usable before TLS 1.3`,
+		},
+		{
+			name:   "pure ML-KEM with the default min version",
+			config: Config{Curves: []Curve{Curve(tls.MLKEM1024)}},
+			err:    ErrCurvesRequireTLS13,
+			errMsg: `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves MLKEM1024, or add a curve usable before TLS 1.3`,
+		},
+		{
+			name: "pure ML-KEM with a TLS 1.2 max version",
+			config: Config{
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.MLKEM1024)},
+			},
+			err:    ErrCurvesRequireTLS13,
+			errMsg: `every configured curve requires TLS 1.3, but max-version is TLS1.2: remove max-version and set min-version = "TLS1.3" to use curves MLKEM1024, or add a curve usable before TLS 1.3`,
+		},
+		{
+			name: "post-quantum only with a TLS 1.3 min version above a TLS 1.2 max version",
+			config: Config{
+				MinVersion: tls.VersionTLS13,
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
+			},
+			err:    ErrCurvesRequireTLS13,
+			errMsg: `every configured curve requires TLS 1.3, but max-version is TLS1.2: remove max-version and set min-version = "TLS1.3" to use curves X25519MLKEM768, or add a curve usable before TLS 1.3`,
 		},
 	}
 
@@ -267,6 +301,32 @@ func TestConfig_Warnings(t *testing.T) {
 			},
 		},
 		{
+			name:   "TLS 1.1 maximum with the default min version",
+			config: Config{MaxVersion: tls.VersionTLS11},
+			expected: []string{
+				"max-version TLS1.1 is older than TLS1.2, the default min-version; every TLS connection will fail unless min-version is set to TLS1.1 or older",
+			},
+		},
+		{
+			name:   "TLS 1.0 maximum with the default min version",
+			config: Config{MaxVersion: tls.VersionTLS10},
+			expected: []string{
+				"max-version TLS1.0 is older than TLS1.2, the default min-version; every TLS connection will fail unless min-version is set to TLS1.0 or older",
+			},
+		},
+		{
+			name:     "TLS 1.2 maximum with the default min version",
+			config:   Config{MaxVersion: tls.VersionTLS12},
+			expected: nil,
+		},
+		{
+			name:   "legacy TLS 1.0 to 1.1",
+			config: Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11},
+			expected: []string{
+				"min-version TLS1.0 allows TLS versions older than TLS1.2, which are insecure; use it only for legacy clients",
+			},
+		},
+		{
 			name: "ciphers with a TLS 1.3 minimum",
 			config: Config{
 				Ciphers:    []CipherSuite{CipherSuite(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256), CipherSuite(tls.TLS_AES_128_GCM_SHA256)},
@@ -301,6 +361,34 @@ func TestConfig_Warnings(t *testing.T) {
 			expected: []string{
 				"ciphers: TLS_FALLBACK_SCSV is not a cipher suite and has no effect",
 			},
+		},
+		{
+			name: "TLS 1.3 curves mixed with usable ones and a TLS 1.2 max version",
+			config: Config{
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.X25519MLKEM768), Curve(tls.X25519), Curve(tls.SecP256r1MLKEM768)},
+			},
+			expected: []string{
+				"curves X25519MLKEM768, SecP256r1MLKEM768 require TLS 1.3, but max-version is TLS1.2; they have no effect",
+			},
+		},
+		{
+			name: "pure ML-KEM mixed with a usable curve and a TLS 1.2 max version",
+			config: Config{
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.X25519), Curve(tls.MLKEM1024)},
+			},
+			expected: []string{
+				"curves MLKEM1024 require TLS 1.3, but max-version is TLS1.2; they have no effect",
+			},
+		},
+		{
+			name: "curves usable before TLS 1.3 with a TLS 1.2 max version",
+			config: Config{
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.X25519), Curve(tls.CurveP256)},
+			},
+			expected: nil,
 		},
 		{
 			name: "legacy version and insecure ciphers",

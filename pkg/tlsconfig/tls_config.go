@@ -12,6 +12,11 @@ import (
 // but the configuration still allows older versions.
 var ErrCurvesRequireTLS13 = errors.New("every configured curve requires TLS 1.3")
 
+// defaultMinVersion is the oldest version crypto/tls accepts when MinVersion is
+// zero, for clients and servers. Go 1.27 removed the settings that lowered it.
+// TestDefaultMinVersion fails if it changes.
+const defaultMinVersion = Version(tls.VersionTLS12)
+
 // Config is the global [tls] section: the TLS settings every server and client
 // starts from. Each setting is checked when it is decoded, so an unknown name
 // is reported with its line in the configuration file.
@@ -31,8 +36,9 @@ type Config struct {
 	MaxVersion Version `toml:"max-version"`
 
 	// Curves lists the key exchange mechanisms allowed, such as
-	// X25519MLKEM768. Listing only post-quantum hybrids requires
-	// MinVersion to be TLS 1.3.
+	// X25519MLKEM768. Listing only curves that need TLS 1.3, such as the
+	// post-quantum ones, requires MinVersion to be TLS 1.3 and MaxVersion to
+	// be unset or TLS 1.3.
 	Curves []Curve `toml:"curves"`
 }
 
@@ -65,14 +71,25 @@ func (c Config) Validate() error {
 		}
 	}
 
-	// With no curve usable before TLS 1.3, any older handshake would fail
-	// with an unhelpful error. Make the operator say TLS 1.3 explicitly. A zero
-	// MinVersion means crypto/tls's default, TLS 1.2.
-	if len(c.Curves) > 0 && c.MinVersion < tls.VersionTLS13 &&
-		!slices.ContainsFunc(c.Curves, func(curve Curve) bool { return !curveRequiresTLS13[curve] }) {
-		errs = append(errs, fmt.Errorf("%w: set min-version = %q to use curves %s", ErrCurvesRequireTLS13, Version(tls.VersionTLS13), joinNames(c.Curves)))
+	// With no curve usable before TLS 1.3, an older handshake can only use RSA
+	// key exchange, which is insecure; any other fails with an unhelpful error.
+	// Make the operator allow only TLS 1.3. A zero MinVersion means
+	// defaultMinVersion.
+	if len(c.Curves) > 0 && !slices.ContainsFunc(c.Curves, usableBeforeTLS13) {
+		switch {
+		case c.MaxVersion != 0 && c.MaxVersion < tls.VersionTLS13:
+			errs = append(errs, fmt.Errorf("%w, but max-version is %s: remove max-version and set min-version = %q to use curves %s, or add a curve usable before TLS 1.3",
+				ErrCurvesRequireTLS13, c.MaxVersion, Version(tls.VersionTLS13), joinNames(c.Curves)))
+		case c.MinVersion < tls.VersionTLS13:
+			errs = append(errs, fmt.Errorf("%w: set min-version = %q to use curves %s, or add a curve usable before TLS 1.3",
+				ErrCurvesRequireTLS13, Version(tls.VersionTLS13), joinNames(c.Curves)))
+		}
 	}
 	return errors.Join(errs...)
+}
+
+func usableBeforeTLS13(curve Curve) bool {
+	return !curveRequiresTLS13[curve]
 }
 
 // Parse returns the tls.Config that c describes, or nil if c sets nothing, so
@@ -114,13 +131,29 @@ func (c Config) Warnings() []string {
 	}
 	if c.MaxVersion != 0 && c.MaxVersion < tls.VersionTLS10 {
 		warnings = append(warnings, fmt.Sprintf("max-version %s is older than %s, the oldest version Go implements; every TLS connection will fail", c.MaxVersion, Version(tls.VersionTLS10)))
+	} else if c.MinVersion == 0 && c.MaxVersion != 0 && c.MaxVersion < defaultMinVersion {
+		warnings = append(warnings, fmt.Sprintf("max-version %s is older than %s, the default min-version; every TLS connection will fail unless min-version is set to %s or older", c.MaxVersion, defaultMinVersion, c.MaxVersion))
 	}
 	if c.MinVersion != 0 && c.MaxVersion != 0 && c.MinVersion > c.MaxVersion {
 		warnings = append(warnings, fmt.Sprintf("min-version %s is newer than max-version %s; every TLS connection will fail", c.MinVersion, c.MaxVersion))
 	}
 
 	warnings = append(warnings, c.cipherSuiteWarnings()...)
+	warnings = append(warnings, c.curveWarnings()...)
 
+	return warnings
+}
+
+// curveWarnings describes problems with c.Curves, such as curves that
+// max-version disables.
+func (c Config) curveWarnings() []string {
+	var warnings []string
+	if c.MaxVersion != 0 && c.MaxVersion < tls.VersionTLS13 {
+		tls13Only := slices.DeleteFunc(slices.Clone(c.Curves), usableBeforeTLS13)
+		if len(tls13Only) > 0 {
+			warnings = append(warnings, fmt.Sprintf("curves %s require TLS 1.3, but max-version is %s; they have no effect", joinNames(tls13Only), c.MaxVersion))
+		}
+	}
 	return warnings
 }
 
