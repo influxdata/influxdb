@@ -1,6 +1,7 @@
 package tsdb
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -321,6 +323,17 @@ cpu value=100 1000000000
 cpu value=200 2000000000
 mem value=300 1500000000`)
 
+			requireRange := func(expMin, expMax int64) {
+				t.Helper()
+				min, max, err := sh.TimeRange()
+				require.NoError(t, err)
+				require.Equal(t, expMin, min)
+				require.Equal(t, expMax, max)
+			}
+
+			// The points are only in the cache.
+			requireRange(1000000000000000000, 2000000000000000000)
+
 			// Force flush WAL to TSM files
 			require.NoError(t, sh.ScheduleFullCompaction())
 
@@ -328,6 +341,89 @@ mem value=300 1500000000`)
 			require.NoError(t, err)
 			require.Equal(t, int64(1000000000000000000), min)
 			require.Equal(t, int64(2000000000000000000), max)
+
+			// Cached points inside the TSM range do not change it, and points
+			// on either side extend it.
+			sh.MustWritePointsString(`cpu value=1 1600000000`)
+			requireRange(1000000000000000000, 2000000000000000000)
+			sh.MustWritePointsString(`cpu value=1 2100000000`)
+			requireRange(1000000000000000000, 2100000000000000000)
+			sh.MustWritePointsString(`mem value=1 900000000`)
+			requireRange(900000000000000000, 2100000000000000000)
 		})
+	}
+}
+
+// A shard whose engine closed but was kept, as after a failed Close, must
+// return an error and not an empty range.
+func TestShard_TimeRange_EngineClosed(t *testing.T) {
+	for _, index := range RegisteredIndexes() {
+		t.Run(index, func(t *testing.T) {
+			sh := NewTempShard(index)
+			defer CloseShard(t, sh)
+			require.NoError(t, sh.Open())
+			sh.MustWritePointsString(`cpu value=100 1000000000`)
+			require.NoError(t, sh.ScheduleFullCompaction())
+
+			require.NoError(t, sh._engine.Close())
+			_, _, err := sh.TimeRange()
+			require.ErrorIs(t, err, ErrEngineClosed)
+		})
+	}
+}
+
+// While a shard closes, TimeRange returns either the full range or an error.
+func TestShard_TimeRange_ConcurrentClose(t *testing.T) {
+	const (
+		rounds  = 25
+		readers = 8
+		minExp  = int64(1000000000000000000)
+		maxExp  = int64(2000000000000000000)
+	)
+	for range rounds {
+		func() {
+			sh := NewTempShard(InmemIndexName)
+			defer func() { require.NoError(t, os.RemoveAll(sh.path)) }()
+			defer func() { require.NoError(t, sh.sfile.Close()) }()
+			require.NoError(t, sh.Open())
+
+			// One end of the range is in a TSM file and the other in the cache.
+			sh.MustWritePointsString(`cpu value=1 1000000000`)
+			require.NoError(t, sh.ScheduleFullCompaction())
+			sh.MustWritePointsString(`cpu value=1 2000000000`)
+
+			// Every reader completes a call before the close starts, then keeps
+			// calling until it sees the shard closed.
+			var ready, wg sync.WaitGroup
+			ready.Add(readers)
+			errC := make(chan error, readers)
+			for range readers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for first := true; ; first = false {
+						minT, maxT, err := sh.TimeRange()
+						if first {
+							ready.Done()
+						}
+						if errors.Is(err, ErrEngineClosed) {
+							return
+						}
+						if err != nil || minT != minExp || maxT != maxExp {
+							errC <- fmt.Errorf("got range [%d, %d], error: %v", minT, maxT, err)
+							return
+						}
+					}
+				}()
+			}
+			ready.Wait()
+			closeErr := sh.Shard.Close()
+			wg.Wait()
+			close(errC)
+			require.NoError(t, closeErr)
+			for err := range errC {
+				require.NoError(t, err)
+			}
+		}()
 	}
 }

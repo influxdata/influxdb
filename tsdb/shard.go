@@ -491,13 +491,27 @@ func (s *Shard) LastModifiedWithErr() (time.Time, error) {
 	return engine.LastModified(), nil
 }
 
+// TimeRange returns the minimum and maximum timestamps of the points in the
+// shard, including points that are only in the cache. It returns
+// (math.MaxInt64, math.MinInt64) if there are no points, and an error if the
+// shard is closed or disabled.
+//
+// The shard's lock is held throughout, so that the engine cannot be closed
+// part way through and yield a range that is missing points. Closing the shard
+// therefore waits for the cache to be scanned.
 func (s *Shard) TimeRange() (int64, int64, error) {
-	engine, err := s.Engine()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	engine, err := s.engineNoLock()
 	if err != nil {
-		return int64(0), int64(0), fmt.Errorf("failed getting shard %d time range: %w", s.id, err)
+		return 0, 0, fmt.Errorf("failed getting shard %d time range: %w", s.id, err)
 	}
 
-	minT, maxT := engine.TimeRange()
+	minT, maxT, err := engine.TimeRange()
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed getting shard %d time range: %w", s.id, err)
+	}
 	return minT, maxT, nil
 }
 

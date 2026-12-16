@@ -692,9 +692,24 @@ func (e *Engine) LastModified() time.Time {
 	return fsTime
 }
 
-// TimeRange returns the min and max time range for this shard
-func (e *Engine) TimeRange() (int64, int64) {
-	return e.FileStore.TimeRange()
+// TimeRange returns the minimum and maximum timestamps of the points in this
+// shard, in both the cache and the TSM files.
+// Returns (math.MaxInt64, math.MinInt64) if there are no points, and an error
+// wrapping tsdb.ErrEngineClosed if the engine is closed.
+//
+// The range can be wider than the live data, because TSM file ranges ignore
+// tombstones. Points written while it runs may be missed.
+func (e *Engine) TimeRange() (int64, int64, error) {
+	// The cache must be read before the files. Writing a snapshot adds the new
+	// TSM files before it clears the points from the cache, so a point that has
+	// left the cache is already in a file. In the other order, a point could be
+	// missed in both.
+	cacheMin, cacheMax := e.Cache.TimeRange()
+	fileMin, fileMax, err := e.FileStore.TimeRange()
+	if err != nil {
+		return 0, 0, err
+	}
+	return min(cacheMin, fileMin), max(cacheMax, fileMax), nil
 }
 
 // EngineStatistics maintains statistics for the engine.

@@ -85,8 +85,11 @@ type Engine interface {
 	DiskSize() int64
 	IsIdle() (bool, string)
 	Free() error
-	// TimeRange will return the min/max time range of shard
-	TimeRange() (int64, int64)
+	// TimeRange returns the minimum and maximum timestamps of the points in the
+	// shard, including points that are only in the cache. It returns
+	// (math.MaxInt64, math.MinInt64) if there are no points, and an error if
+	// the engine is closed.
+	TimeRange() (int64, int64, error)
 
 	io.WriterTo
 }

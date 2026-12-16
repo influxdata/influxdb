@@ -230,7 +230,13 @@ type FileStore struct {
 	currentGeneration int
 	dir               string
 
-	files       []TSMFile
+	files []TSMFile
+
+	// closed is set by Close and cleared by a successful Open. It tells a closed
+	// store from one that has no files. It is written only under the full write
+	// lock (wlock), so it is safe to read on either lane.
+	closed bool
+
 	openLimiter limiter.Fixed // limit the number of concurrent opening TSM files.
 
 	logger       *zap.Logger // Logger to be used for important messages
@@ -599,6 +605,7 @@ func (f *FileStore) Open() error {
 
 	// Not loading files from disk so nothing to do
 	if f.dir == "" {
+		f.closed = false
 		return nil
 	}
 
@@ -746,6 +753,7 @@ func (f *FileStore) Open() error {
 
 	sort.Sort(tsmReaders(f.files))
 	atomic.StoreInt64(&f.stats.FileCount, int64(len(f.files)))
+	f.closed = false
 	return nil
 }
 
@@ -756,6 +764,7 @@ func (f *FileStore) Close() error {
 
 	files := f.files
 
+	f.closed = true
 	f.lastFileStats = nil
 	f.files = nil
 	atomic.StoreInt64(&f.stats.FileCount, 0)
@@ -1127,10 +1136,15 @@ func (f *FileStore) LastModified() time.Time {
 }
 
 // TimeRange returns the minimum and maximum times across all TSM files in the FileStore.
-// Returns (math.MaxInt64, math.MinInt64) if there are no files.
-func (f *FileStore) TimeRange() (min, max int64) {
+// Returns (math.MaxInt64, math.MinInt64) if there are no files, and an error
+// wrapping tsdb.ErrEngineClosed if the FileStore is closed.
+func (f *FileStore) TimeRange() (min, max int64, err error) {
 	f.fastMu.RLock()
 	defer f.fastMu.RUnlock()
+
+	if f.closed {
+		return 0, 0, fmt.Errorf("reading time range of TSM files in %q: %w", f.dir, tsdb.ErrEngineClosed)
+	}
 
 	min, max = math.MaxInt64, math.MinInt64
 
@@ -1144,7 +1158,7 @@ func (f *FileStore) TimeRange() (min, max int64) {
 		}
 	}
 
-	return min, max
+	return min, max, nil
 }
 
 // We need to determine the possible files that may be accessed by this query given
