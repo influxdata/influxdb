@@ -1,6 +1,7 @@
 package run_test
 
 import (
+	"crypto/tls"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/influxdata/influxdb/cmd/influxd/run"
+	"github.com/influxdata/influxdb/pkg/tlsconfig"
 	influxtoml "github.com/influxdata/influxdb/toml"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
@@ -66,7 +68,7 @@ enabled = true
 enabled = true
 
 [tls]
-ciphers = ["cipher"]
+ciphers = ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"]
 `); err != nil {
 		t.Fatal(err)
 	}
@@ -100,9 +102,8 @@ ciphers = ["cipher"]
 		t.Fatalf("unexpected subscriber enabled: %v", c.Subscriber.Enabled)
 	} else if !c.ContinuousQuery.Enabled {
 		t.Fatalf("unexpected continuous query enabled: %v", c.ContinuousQuery.Enabled)
-	} else if c.TLS.Ciphers[0] != "cipher" {
-		t.Fatalf("unexpected tls: %q", c.TLS.Ciphers)
 	}
+	require.Equal(t, []tlsconfig.CipherSuite{tlsconfig.CipherSuite(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)}, c.TLS.Ciphers)
 }
 
 // Ensure the configuration can be parsed.
@@ -214,7 +215,7 @@ min-version = "tls1.0"
 
 	require.Equal(t, zapcore.WarnLevel, c.Logging.Level.Level())
 	require.Equal(t, influxtoml.Duration(time.Minute), c.Coordinator.QueryTimeout)
-	require.Equal(t, "tls1.2", c.TLS.MinVersion)
+	require.Equal(t, tlsconfig.Version(tls.VersionTLS12), c.TLS.MinVersion)
 }
 
 func TestConfig_ValidateNoServiceConfigured(t *testing.T) {
