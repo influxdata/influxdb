@@ -1332,7 +1332,7 @@ func (d *indirectIndex) UnmarshalBinary(b []byte) error {
 	}
 
 	//var minKey, maxKey []byte
-	var minTime, maxTime int64 = math.MaxInt64, 0
+	var minTime, maxTime int64 = math.MaxInt64, math.MinInt64
 
 	// To create our "indirect" index, we need to find the location of all the keys in
 	// the raw byte slice.  The keys are listed once each (in sorted order).  Following

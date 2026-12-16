@@ -491,6 +491,30 @@ func (s *Shard) LastModifiedWithErr() (time.Time, error) {
 	return engine.LastModified(), nil
 }
 
+// TimeRange returns timestamp bounds across the shard's cache and TSM files.
+// TSM bounds may include tombstoned points, and concurrent writes may be missed.
+// It returns (math.MaxInt64, math.MinInt64) when the cache and TSM file set are
+// empty, and an error if the shard is closed or disabled.
+//
+// The shard's lock is held throughout, so that the engine cannot be closed
+// part way through and yield a range that is missing points. Closing the shard
+// therefore waits for the cache to be scanned.
+func (s *Shard) TimeRange() (int64, int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	engine, err := s.engineNoLock()
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed getting shard %d time range: %w", s.id, err)
+	}
+
+	minT, maxT, err := engine.TimeRange()
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed getting shard %d time range: %w", s.id, err)
+	}
+	return minT, maxT, nil
+}
+
 // Index returns a reference to the underlying index. It returns an error if
 // the index is nil.
 func (s *Shard) Index() (Index, error) {
