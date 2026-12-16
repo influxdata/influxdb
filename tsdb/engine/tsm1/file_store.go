@@ -1139,8 +1139,8 @@ func (f *FileStore) LastModified() time.Time {
 // Returns (math.MaxInt64, math.MinInt64) if there are no files, and an error
 // wrapping tsdb.ErrEngineClosed if the FileStore is closed.
 func (f *FileStore) TimeRange() (min, max int64, err error) {
-	f.fastMu.RLock()
-	defer f.fastMu.RUnlock()
+	f.slowMu.RLock()
+	defer f.slowMu.RUnlock()
 
 	if f.closed {
 		return 0, 0, fmt.Errorf("reading time range of TSM files in %q: %w", f.dir, tsdb.ErrEngineClosed)
