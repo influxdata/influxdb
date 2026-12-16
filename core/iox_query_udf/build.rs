@@ -23,12 +23,12 @@ use sha2::Digest;
 /// GIT hash of the commit in <https://github.com/influxdata/datafusion-udf-wasm>.
 ///
 /// See module level comment on how to update this.
-const COMMIT: &str = "171fb4746619c95167162a89f289633e9891a3f9";
+const COMMIT: &str = "c2ec439efca08b8ef1ec7f062fb9334eba9cf30c";
 
 /// Timestamp of the WASM build.
 ///
 /// See module level comment on how to update this.
-const BUILD_TIMESTAMP: &str = "2026-08-24T15:37:49+00:00";
+const BUILD_TIMESTAMP: &str = "2026-12-07T23:39:42+00:00";
 
 /// SHA256 checksum of the `sha256sum.txt` release artifact.
 ///
@@ -36,7 +36,7 @@ const BUILD_TIMESTAMP: &str = "2026-08-24T15:37:49+00:00";
 ///
 /// See module level comment on how to update this.
 const SHA256_TXT_CHECKSUM: &str =
-    "sha256:a25fec27067332f63cd342e5a87967b0848d836124387a0d9f48f7b56fc99fd7";
+    "sha256:439bb1856780fde327ad1682fa71c593a2836012e87fbb3621a896499563fd3f";
 
 fn main() {
     let sha256sum_txt_checksum = SHA256_TXT_CHECKSUM.to_lowercase().replace("sha256:", "");

@@ -130,7 +130,7 @@ exclude = [
 #
 # For porting to the actual OSS repo (influxdb), this would need to change to `-nightly`, i.e., by
 # stripping the `-oss`.
-version = "3.12.3"
+version = "3.12.4"
 authors = ["InfluxData OSS Developers"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -267,8 +267,8 @@ parquet_file = { path = "core/parquet_file" }
 influxdb3_shutdown = { path = "influxdb3_shutdown" }
 
 # Datafusion UDF WASM hosting for the iox_query_udf crate:
-datafusion-udf-wasm-host = { git = "https://github.com/influxdata/datafusion-udf-wasm.git", rev = "9186474d530904e787e8903b61f586c10e97e317", default-features = false }
-datafusion-udf-wasm-query = { git = "https://github.com/influxdata/datafusion-udf-wasm.git", rev = "9186474d530904e787e8903b61f586c10e97e317" }
+datafusion-udf-wasm-host = { git = "https://github.com/influxdata/datafusion-udf-wasm.git", rev = "c2ec439efca08b8ef1ec7f062fb9334eba9cf30c", default-features = false }
+datafusion-udf-wasm-query = { git = "https://github.com/influxdata/datafusion-udf-wasm.git", rev = "c2ec439efca08b8ef1ec7f062fb9334eba9cf30c" }
 
 [workspace.lints.rust]
 missing_copy_implementations = "deny"

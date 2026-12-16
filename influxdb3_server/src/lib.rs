@@ -90,6 +90,21 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Returns the ring-backed rustls crypto provider.
+///
+/// The HTTP listeners name it explicitly, and startup installs it as the process
+/// default for the other TLS users. Later rustls releases deprecate this constructor
+/// and offer no other way to build the ring provider, so the deprecation is allowed
+/// in this function.
+#[allow(
+    clippy::allow_attributes,
+    reason = "rustls deprecates default_provider only in later releases, so expect would be unfulfilled on earlier ones"
+)]
+#[allow(deprecated)]
+pub fn rustls_ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 #[derive(Debug, Clone)]
 pub struct CommonServerState {
     catalog: Arc<Catalog>,
@@ -252,7 +267,8 @@ pub async fn serve_admin_token_recovery_endpoint(
         write_address_to_file(tcp_listener_file_path, &addr).await?;
 
         // Configure TLS
-        let mut tls_config = ServerConfig::builder_with_protocol_versions(tls_min)
+        let mut tls_config = ServerConfig::builder_with_provider(Arc::new(rustls_ring_provider()))
+            .with_protocol_versions(tls_min)?
             .with_no_client_auth()
             .with_single_cert(certs, key)?;
         tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -416,7 +432,8 @@ pub async fn serve(
         write_address_to_file(tcp_listener_file_path, &addr).await?;
 
         // Configure TLS
-        let mut tls_config = ServerConfig::builder_with_protocol_versions(tls_min)
+        let mut tls_config = ServerConfig::builder_with_provider(Arc::new(rustls_ring_provider()))
+            .with_protocol_versions(tls_min)?
             .with_no_client_auth()
             .with_single_cert(certs, key)?;
         tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];

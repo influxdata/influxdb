@@ -145,7 +145,7 @@ parameters:
   # Consistent environment setup for Python Build Standalone
   PBS_DATE:
     type: string
-    default: "20261026"
+    default: "20261201"
   PBS_VERSION:
     type: string
     default: "3.13.18"

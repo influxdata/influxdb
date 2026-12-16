@@ -1,7 +1,11 @@
 use super::*;
 use clap::Parser;
 use iox_time::{MockProvider, Time};
-use object_store::ObjectStore;
+use object_store::{
+    ClientOptions, ObjectStore,
+    aws::AmazonS3Builder,
+    client::{HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse, HttpService},
+};
 use std::{
     str::FromStr,
     sync::{Mutex, OnceLock},
@@ -684,6 +688,200 @@ async fn validate_reauthing_object_store() {
 
     // reset the credentials to the initial state for the next test
     *reloader.current.write() = Arc::new(initial_file_credentials.clone().into());
+}
+
+/// An S3 endpoint for the real S3 client, so a test sees errors come out of `object_store` the way
+/// they do in production. It records each request as `access key: METHOD target` and answers it
+/// with `respond`.
+#[derive(Clone)]
+struct S3Stub {
+    requests: Arc<Mutex<Vec<String>>>,
+    respond: Arc<dyn Fn() -> HttpResponse + Send + Sync>,
+}
+
+impl std::fmt::Debug for S3Stub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "S3Stub")
+    }
+}
+
+impl S3Stub {
+    fn new(respond: impl Fn() -> HttpResponse + Send + Sync + 'static) -> Self {
+        Self {
+            requests: Default::default(),
+            respond: Arc::new(respond),
+        }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl HttpConnector for S3Stub {
+    fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
+        Ok(HttpClient::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl HttpService for S3Stub {
+    async fn call(&self, req: HttpRequest) -> std::result::Result<HttpResponse, HttpError> {
+        let access_key = req
+            .headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split_once("Credential="))
+            .and_then(|(_, rest)| rest.split_once('/'))
+            .map_or("", |(access_key, _)| access_key);
+        let line = format!(
+            "{access_key}: {} {}",
+            req.method(),
+            req.uri().path_and_query().unwrap()
+        );
+        self.requests.lock().unwrap().push(line);
+        Ok((self.respond)())
+    }
+}
+
+fn response(status: u16) -> HttpResponse {
+    let mut response = HttpResponse::new(String::new().into());
+    *response.status_mut() = status.try_into().unwrap();
+    response
+}
+
+/// An S3 endpoint holding one empty object, which answers the first `failures` requests with
+/// `status` and an empty body, as S3 answers a HEAD it rejects.
+fn object_s3_stub(failures: usize, status: u16) -> S3Stub {
+    let sent = Mutex::new(0);
+    S3Stub::new(move || {
+        let mut sent = sent.lock().unwrap();
+        *sent += 1;
+        if *sent <= failures {
+            return response(status);
+        }
+        let mut ok = response(200);
+        let headers = ok.headers_mut();
+        headers.insert("etag", "\"etag\"".parse().unwrap());
+        headers.insert(
+            "last-modified",
+            "Tue, 01 Dec 2026 00:00:00 GMT".parse().unwrap(),
+        );
+        headers.insert("content-length", "0".parse().unwrap());
+        ok
+    })
+}
+
+/// The S3 client against an [`S3Stub`] behind a [`ReauthingObjectStore`], signing with a reloader
+/// that still holds the first credentials, over a credentials file that has been rotated to the
+/// second ones since.
+struct S3StubFixture {
+    store: Arc<dyn ObjectStore>,
+    stub: S3Stub,
+    reloader: Arc<AwsCredentialReloader>,
+    rotated: AwsCredential,
+    _dir: TempDir,
+}
+
+impl S3StubFixture {
+    fn new(stub: S3Stub) -> Self {
+        let start = Time::from_timestamp(60 * 60 * 24 * 365, 0).unwrap();
+        let file_credential = |n: u32, expiry: Time| AwsFileCredential {
+            aws_access_key_id: format!("access_key_{n}"),
+            aws_secret_access_key: format!("secret_key_{n}"),
+            aws_session_token: None,
+            expiry: Some(expiry.timestamp() as u64),
+        };
+        let dir = TempDir::new().expect("must be able to create temp directory");
+        let path = dir.path().join("credentials-file");
+        let rotated = file_credential(2, start + Duration::from_secs(2 * 60 * 60));
+        std::fs::write(
+            &path,
+            serde_json::to_string(&rotated).expect("must serialize"),
+        )
+        .expect("must succeed writing");
+
+        let reloader = Arc::new(AwsCredentialReloader::new_test(
+            path,
+            file_credential(1, start + Duration::from_secs(60 * 60)),
+            Arc::new(MockProvider::new(start)),
+        ));
+        let s3 = AmazonS3Builder::new()
+            .with_bucket_name("bucket")
+            .with_region("us-east-1")
+            .with_credentials(Arc::clone(&reloader) as _)
+            .with_http_connector(stub.clone())
+            .build()
+            .map(Arc::new)
+            .unwrap();
+        let store = ReauthingObjectStore::new_arc(s3, Arc::clone(&reloader));
+        Self {
+            store,
+            stub,
+            reloader,
+            rotated: rotated.into(),
+            _dir: dir,
+        }
+    }
+
+    fn reloaded(&self) -> bool {
+        self.reloader.current.read().as_ref() == &self.rotated
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.stub.requests()
+    }
+}
+
+#[tokio::test]
+async fn s3_head_is_resent_after_a_bare_400() {
+    let fixture = S3StubFixture::new(object_s3_stub(1, 400));
+
+    fixture
+        .store
+        .head(&Path::from("k"))
+        .await
+        .expect("the HEAD must be sent again after the reload");
+
+    assert!(fixture.reloaded());
+    assert_eq!(
+        fixture.requests(),
+        [
+            "access_key_1: HEAD /bucket/k",
+            "access_key_2: HEAD /bucket/k"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn s3_head_is_resent_only_once_after_a_bare_400() {
+    let fixture = S3StubFixture::new(object_s3_stub(2, 400));
+
+    let err = fixture.store.head(&Path::from("k")).await.unwrap_err();
+
+    assert!(
+        matches!(err, object_store::Error::Generic { .. }),
+        "{err:?}"
+    );
+    assert_eq!(
+        fixture.requests(),
+        [
+            "access_key_1: HEAD /bucket/k",
+            "access_key_2: HEAD /bucket/k"
+        ]
+    );
+}
+
+/// A GET carries its error code in the body, so a 400 without `ExpiredToken` is not a sign of
+/// expired credentials.
+#[tokio::test]
+async fn s3_get_is_not_resent_after_a_bare_400() {
+    let fixture = S3StubFixture::new(object_s3_stub(1, 400));
+
+    fixture.store.get(&Path::from("k")).await.unwrap_err();
+
+    assert!(!fixture.reloaded());
+    assert_eq!(fixture.requests(), ["access_key_1: GET /bucket/k"]);
 }
 
 #[test]
