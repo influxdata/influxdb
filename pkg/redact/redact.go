@@ -1,4 +1,4 @@
-// Package redact finds struct fields that hold secrets, so code that prints,
+// Package redact clears struct fields that hold secrets, so code that prints,
 // logs or serves a struct can leave them out.
 //
 // Tag a field sensitive to mark it secret:
@@ -9,218 +9,226 @@
 // value such as "false" cannot read as one thing and do another. Tagging a
 // struct field marks everything under it.
 //
-// The package only finds the marked fields; leaving them out is up to the
-// caller, which knows its output format. [Paths] lists them as dotted paths in
-// the naming of a given encoding, and [Set.Prune] removes them from a value
-// decoded into generic maps:
+// [RedactInPlace] sets the marked fields to their zero values, keeping the
+// struct and its tags for whatever encodes it next:
 //
-//	var m map[string]any
-//	// ... encode cfg and decode it into m, as JSON or TOML ...
-//	paths, err := redact.Paths(cfg, "json")
-//	if err != nil { ... }
-//	paths.Prune(m)
+//	if err := redact.RedactInPlace(&cfg); err != nil { ... }
+//	fmt.Printf("%+v\n", cfg)
 package redact
 
 import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
-	"unicode"
+	"sync"
 )
 
 // Tag is the struct tag key that marks a field secret, as Tag:"true".
 const Tag = "sensitive"
 
-// Set holds the dotted paths of secret fields, such as "http.shared-secret".
-type Set map[string]struct{}
-
-// Paths returns the dotted path of every field marked secret in the type of
-// v, a struct or a pointer to one. Each path segment is the field's name in
-// the struct tag nameTag, such as "toml" or "json", or its Go name when the tag
-// gives none. Fields tagged "-" are skipped. An embedded struct with no name
-// adds its fields to its parent's level, as encoders flatten it, and a slice of
-// structs uses one path for all its elements.
+// RedactInPlace sets every field marked secret in the value v points to to
+// its zero value. It follows pointers, slices, arrays, map values, interfaces
+// and embedded structs, including unexported embedded structs, whose exported
+// fields encoders keep; other unexported fields are left alone.
 //
-// A field whose tag holds a value other than "true" is still marked secret,
-// so a bad tag never leaks a value, and is reported in the returned error, as
-// are a type that contains itself and a secret under a map, whose paths cannot
-// be listed; tag the field holding either sensitive instead.
-func Paths(v any, nameTag string) (Set, error) {
-	s := make(Set)
-	err := s.collect(reflect.TypeOf(v), "", nameTag, false, make(map[reflect.Type]bool))
-	return s, err
+// Values reached through pointers, maps and slices are changed where they
+// live, so pass a copy that shares none of them with a value still in use.
+//
+// A field whose tag holds a value other than "true" is still cleared, so a bad
+// tag never leaks a value, and is reported in the returned error.
+func RedactInPlace(v any) error {
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return fmt.Errorf("redact: RedactInPlace needs a non-nil pointer, got %T", v)
+	}
+	r := redactor{seen: make(map[pointer]bool)}
+	r.walk(rv)
+	return errors.Join(r.errs...)
 }
 
 // VerifyRedactTags reports every field in the type of v whose Tag holds a
-// value other than "true", every type that contains itself, and every secret
-// under a map. It checks fields under any name, including ones an encoder
-// would skip, so call it from a test of each config root.
+// value other than "true". It checks the type rather than a value, so it finds
+// tags under nil pointers and empty maps too; call it from a test of each
+// config root.
 func VerifyRedactTags(v any) error {
-	_, err := Paths(v, "")
-	return err
-}
-
-// Has reports whether path, or a path enclosing it, is secret.
-func (s Set) Has(path string) bool {
-	for {
-		if _, ok := s[path]; ok {
-			return true
-		}
-
-		cutString, _, isPath := strings.CutLast(path, ".")
-		if !isPath {
-			return false
-		}
-		path = cutString
-	}
-}
-
-// Prune deletes the secret paths from m, a struct encoded and decoded back
-// into generic values: maps of string to any, with slices of maps (or of
-// values holding maps) for repeated sections.
-func (s Set) Prune(m map[string]any) {
-	s.prune(m, "")
-}
-
-func (s Set) prune(v any, prefix string) {
-	switch v := v.(type) {
-	case map[string]any:
-		for k, e := range v {
-			path := join(prefix, k)
-			if _, ok := s[path]; ok {
-				delete(v, k)
-				continue
-			}
-			s.prune(e, path)
-		}
-	case []map[string]any:
-		for _, e := range v {
-			s.prune(e, prefix)
-		}
-	case []any:
-		for _, e := range v {
-			s.prune(e, prefix)
-		}
-	}
-}
-
-// collect adds the secret paths under t, at prefix, to s, and returns an error
-// for each invalid tag. A nil s only checks tags, under a field already
-// secret. secret marks every field of t secret, for an embedded struct tagged
-// sensitive. active holds the types being walked, to reject a type that
-// contains itself.
-func (s Set) collect(t reflect.Type, prefix, nameTag string, secret bool, active map[reflect.Type]bool) error {
-	t, inMap := structType(t)
-	if t == nil || (s == nil && active[t]) {
-		// A type already being walked has its tags checked there.
-		return nil
-	}
-	if active[t] {
-		return fmt.Errorf("redact: %v at %q contains itself", t, prefix)
-	}
-	if inMap && s != nil {
-		// A path cannot name map keys, so a map must hold no secret.
-		m := make(Set)
-		err := m.collect(t, prefix, nameTag, secret, active)
-		if len(m) > 0 {
-			err = errors.Join(err, fmt.Errorf("redact: %v at %q holds secrets under a map; tag the map field %s instead", t, prefix, Tag))
-		}
-		return err
-	}
-	active[t] = true
-	defer delete(active, t)
-
 	var errs []error
-	for i := range t.NumField() {
-		f := t.Field(i)
-		ft := f.Type
-		if ft.Kind() == reflect.Pointer {
-			ft = ft.Elem()
-		}
-		// Encoders keep the exported fields of an unexported embedded struct.
-		embedded := f.Anonymous && ft.Kind() == reflect.Struct
-		if !f.IsExported() && !embedded {
-			continue
-		}
-		// Only a bare "-" omits a field; "-," names it "-".
-		tag := f.Tag.Get(nameTag)
-		if tag == "-" {
-			continue
-		}
-		name, _, _ := strings.Cut(tag, ",")
-		if nameTag == "json" && !validJSONName(name) {
-			name = "" // encoding/json falls back to the Go name.
-		}
-		fieldSecret := secret
-		if v, ok := f.Tag.Lookup(Tag); ok {
-			if v != "true" {
-				errs = append(errs, fmt.Errorf(`redact: %v.%s has tag %s:%q; the only value it takes is "true"`, t, f.Name, Tag, v))
-			}
-			fieldSecret = true
-		}
-		if name == "" && embedded {
-			// An untagged embedded struct: its fields sit at this level.
-			errs = append(errs, s.collect(ft, prefix, nameTag, fieldSecret, active))
-			continue
-		}
-		if name == "" {
-			name = f.Name
-		}
-		path := join(prefix, name)
-		sub := s
-		if fieldSecret {
-			// The whole field is secret; walk it only to check its tags.
-			if s != nil {
-				s[path] = struct{}{}
-			}
-			sub = nil
-		}
-		errs = append(errs, sub.collect(f.Type, path, nameTag, false, active))
-	}
+	verify(reflect.TypeOf(v), make(map[reflect.Type]bool), &errs)
 	return errors.Join(errs...)
 }
 
-// structType returns the struct type t holds, through pointers, slices,
-// arrays and map values, or nil if it holds none, as a container that holds
-// itself does not. inMap reports whether the way to it passes a map.
-func structType(t reflect.Type) (_ reflect.Type, inMap bool) {
-	seen := map[reflect.Type]bool{}
-	for t != nil && !seen[t] {
-		switch t.Kind() {
-		case reflect.Map:
-			inMap = true
-		case reflect.Pointer, reflect.Slice, reflect.Array:
-		default:
-			if t.Kind() != reflect.Struct {
-				return nil, false
+func verify(t reflect.Type, seen map[reflect.Type]bool, errs *[]error) {
+	if t == nil || seen[t] {
+		return
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		verify(t.Elem(), seen, errs)
+	case reflect.Struct:
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if !visible(f) {
+				continue
 			}
-			return t, inMap
+			if v, ok := f.Tag.Lookup(Tag); ok && v != "true" {
+				*errs = append(*errs, badTag(t, f, v))
+			}
+			verify(f.Type, seen, errs)
 		}
-		seen[t] = true
-		t = t.Elem()
 	}
-	return nil, false
 }
 
-func join(prefix, name string) string {
-	if prefix == "" {
-		return name
-	}
-	return prefix + "." + name
+// pointer identifies a pointer already walked, so a value that refers to
+// itself does not loop.
+type pointer struct {
+	addr uintptr
+	typ  reflect.Type
 }
 
-// validJSONName reports whether encoding/json accepts name from a tag, as its
-// isValidTag does: letters, digits and punctuation other than quotes and
-// backslash.
-func validJSONName(name string) bool {
-	if name == "" {
+type redactor struct {
+	seen map[pointer]bool
+	errs []error
+}
+
+// walk clears the secret fields under v, which must be settable where it
+// holds any.
+func (r *redactor) walk(v reflect.Value) {
+	if !holds(v.Type()) {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			return
+		}
+		p := pointer{v.Pointer(), v.Type()}
+		if r.seen[p] {
+			return
+		}
+		r.seen[p] = true
+		r.walk(v.Elem())
+	case reflect.Interface:
+		if v.IsNil() {
+			return
+		}
+		e := v.Elem()
+		if e.Kind() == reflect.Pointer {
+			r.walk(e)
+			return
+		}
+		if !v.CanSet() || !holds(e.Type()) {
+			return
+		}
+		// An interface's value cannot be changed in place; change a copy.
+		c := reflect.New(e.Type()).Elem()
+		c.Set(e)
+		r.walk(c)
+		v.Set(c)
+	case reflect.Struct:
+		t := v.Type()
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if !visible(f) {
+				continue
+			}
+			if tv, ok := f.Tag.Lookup(Tag); ok {
+				if tv != "true" {
+					r.errs = append(r.errs, badTag(t, f, tv))
+				}
+				zero(v.Field(i))
+				continue
+			}
+			r.walk(v.Field(i))
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			r.walk(v.Index(i))
+		}
+	case reflect.Map:
+		if v.IsNil() {
+			return
+		}
+		// A map value cannot be changed in place; change a copy.
+		c := reflect.New(v.Type().Elem()).Elem()
+		for it := v.MapRange(); it.Next(); {
+			c.Set(it.Value())
+			r.walk(c)
+			v.SetMapIndex(it.Key(), c)
+		}
+	}
+}
+
+// zero sets v to its zero value. An unexported embedded struct cannot be
+// set as a whole, so its visible fields are cleared one by one.
+func zero(v reflect.Value) {
+	if v.CanSet() {
+		v.SetZero()
+		return
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return
+	}
+	t := v.Type()
+	for i := range t.NumField() {
+		if visible(t.Field(i)) {
+			zero(v.Field(i))
+		}
+	}
+}
+
+// visible reports whether encoders see f: an exported field, or an embedded
+// one whose exported fields they promote.
+func visible(f reflect.StructField) bool {
+	return f.IsExported() || f.Anonymous
+}
+
+func badTag(t reflect.Type, f reflect.StructField, v string) error {
+	return fmt.Errorf(`redact: %v.%s has tag %s:%q; the only value it takes is "true"`, t, f.Name, Tag, v)
+}
+
+// holdsCache maps a reflect.Type to the result of holds for it.
+var holdsCache sync.Map
+
+// holds reports whether a value of type t can hold a field marked secret,
+// directly or through an interface, so walk skips everything else.
+func holds(t reflect.Type) bool {
+	if h, ok := holdsCache.Load(t); ok {
+		return h.(bool)
+	}
+	h := holdsType(t, make(map[reflect.Type]bool))
+	holdsCache.Store(t, h)
+	return h
+}
+
+// holdsType is holds without the cache. active holds the types being walked;
+// a type that contains itself holds a secret only through its other parts.
+func holdsType(t reflect.Type, active map[reflect.Type]bool) bool {
+	if active[t] {
 		return false
 	}
-	for _, c := range name {
-		if !strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c) && !unicode.IsLetter(c) && !unicode.IsDigit(c) {
-			return false
+	active[t] = true
+	defer delete(active, t)
+	switch t.Kind() {
+	case reflect.Interface:
+		return true
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		return holdsType(t.Elem(), active)
+	case reflect.Struct:
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if !visible(f) {
+				continue
+			}
+			if _, ok := f.Tag.Lookup(Tag); ok || holdsType(f.Type, active) {
+				return true
+			}
 		}
 	}
-	return true
+	return false
 }

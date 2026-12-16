@@ -258,9 +258,10 @@ access-log-status-filters = ["4xxx"]
 	}
 }
 
-// TestConfig_RedactedPaths pins which [http] settings are secret.
-func TestConfig_RedactedPaths(t *testing.T) {
-	paths, err := redact.Paths(httpd.Config{}, "toml")
-	require.NoError(t, err)
-	require.Equal(t, redact.Set{"shared-secret": {}}, paths)
+// TestConfig_Redact pins which [http] settings are secret.
+func TestConfig_Redact(t *testing.T) {
+	c := httpd.NewConfig()
+	c.SharedSecret = "s3cr3t"
+	require.NoError(t, redact.RedactInPlace(&c))
+	require.Equal(t, httpd.NewConfig(), c)
 }
