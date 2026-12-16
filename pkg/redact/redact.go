@@ -41,7 +41,7 @@ func RedactInPlace(v any) error {
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return fmt.Errorf("redact: RedactInPlace needs a non-nil pointer, got %T", v)
 	}
-	r := redactor{seen: make(map[pointer]bool)}
+	r := redactor{seen: make(map[ref]bool), cleared: make(map[ref]bool)}
 	r.walk(rv)
 	return errors.Join(r.errs...)
 }
@@ -78,16 +78,33 @@ func verify(t reflect.Type, seen map[reflect.Type]bool, errs *[]error) {
 	}
 }
 
-// pointer identifies a pointer already walked, so a value that refers to
-// itself does not loop.
-type pointer struct {
+// ref identifies a pointer, map or slice already walked, so a value that
+// refers to itself does not loop. Slices sharing a backing array differ by
+// length, so n holds a slice's length.
+type ref struct {
 	addr uintptr
+	n    int
 	typ  reflect.Type
 }
 
 type redactor struct {
-	seen map[pointer]bool
-	errs []error
+	seen    map[ref]bool // walked by walk
+	cleared map[ref]bool // cleared by zero
+	errs    []error
+}
+
+// visit reports whether v, a pointer, map or slice, was already in seen, and
+// adds it.
+func visit(seen map[ref]bool, v reflect.Value) bool {
+	k := ref{addr: v.Pointer(), typ: v.Type()}
+	if v.Kind() == reflect.Slice {
+		k.n = v.Len()
+	}
+	if seen[k] {
+		return true
+	}
+	seen[k] = true
+	return false
 }
 
 // walk clears the secret fields under v, which must be settable where it
@@ -98,21 +115,18 @@ func (r *redactor) walk(v reflect.Value) {
 	}
 	switch v.Kind() {
 	case reflect.Pointer:
-		if v.IsNil() {
+		if v.IsNil() || visit(r.seen, v) {
 			return
 		}
-		p := pointer{v.Pointer(), v.Type()}
-		if r.seen[p] {
-			return
-		}
-		r.seen[p] = true
 		r.walk(v.Elem())
 	case reflect.Interface:
 		if v.IsNil() {
 			return
 		}
 		e := v.Elem()
-		if e.Kind() == reflect.Pointer {
+		switch e.Kind() {
+		case reflect.Pointer, reflect.Map, reflect.Slice:
+			// What these refer to can be changed through a copy of them.
 			r.walk(e)
 			return
 		}
@@ -135,38 +149,99 @@ func (r *redactor) walk(v reflect.Value) {
 				if tv != "true" {
 					r.errs = append(r.errs, badTag(t, f, tv))
 				}
-				zero(v.Field(i))
+				r.zero(v.Field(i))
 				continue
 			}
 			r.walk(v.Field(i))
 		}
-	case reflect.Slice, reflect.Array:
+	case reflect.Slice:
+		if v.Len() == 0 || visit(r.seen, v) {
+			return
+		}
+		for i := range v.Len() {
+			r.walk(v.Index(i))
+		}
+	case reflect.Array:
 		for i := range v.Len() {
 			r.walk(v.Index(i))
 		}
 	case reflect.Map:
-		if v.IsNil() {
+		if v.IsNil() || visit(r.seen, v) {
 			return
 		}
-		// A map value cannot be changed in place; change a copy.
-		c := reflect.New(v.Type().Elem()).Elem()
-		for it := v.MapRange(); it.Next(); {
+		r.walkMap(v)
+	}
+}
+
+// walkMap clears the secret fields under the values of m. A map value cannot
+// be changed in place, so each is copied, cleared and stored back.
+func (r *redactor) walkMap(m reflect.Value) {
+	if reflexive(m) {
+		c := reflect.New(m.Type().Elem()).Elem()
+		for it := m.MapRange(); it.Next(); {
 			c.Set(it.Value())
 			r.walk(c)
-			v.SetMapIndex(it.Key(), c)
+			m.SetMapIndex(it.Key(), c)
+		}
+		return
+	}
+	// Storing under a key not equal to itself, such as NaN, adds an entry
+	// rather than replacing one, so empty the map and store every entry anew.
+	keys := make([]reflect.Value, 0, m.Len())
+	vals := make([]reflect.Value, 0, m.Len())
+	for it := m.MapRange(); it.Next(); {
+		c := reflect.New(m.Type().Elem()).Elem()
+		c.Set(it.Value())
+		r.walk(c)
+		keys = append(keys, it.Key())
+		vals = append(vals, c)
+	}
+	m.Clear()
+	for i, k := range keys {
+		m.SetMapIndex(k, vals[i])
+	}
+}
+
+// reflexive reports whether every key of m is equal to itself.
+func reflexive(m reflect.Value) bool {
+	if !mayBeIrreflexive(m.Type().Key()) {
+		return true
+	}
+	for it := m.MapRange(); it.Next(); {
+		if k := it.Key(); !k.Equal(k) {
+			return false
 		}
 	}
+	return true
+}
+
+// mayBeIrreflexive reports whether a value of type t can be unequal to
+// itself: whether it can hold a floating-point NaN.
+func mayBeIrreflexive(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128, reflect.Interface:
+		return true
+	case reflect.Array:
+		return mayBeIrreflexive(t.Elem())
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if mayBeIrreflexive(t.Field(i).Type) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // zero sets v to its zero value. An unexported embedded struct cannot be
 // set as a whole, so its visible fields are cleared one by one.
-func zero(v reflect.Value) {
+func (r *redactor) zero(v reflect.Value) {
 	if v.CanSet() {
 		v.SetZero()
 		return
 	}
 	if v.Kind() == reflect.Pointer {
-		if v.IsNil() {
+		if v.IsNil() || visit(r.cleared, v) {
 			return
 		}
 		v = v.Elem()
@@ -177,7 +252,7 @@ func zero(v reflect.Value) {
 	t := v.Type()
 	for i := range t.NumField() {
 		if visible(t.Field(i)) {
-			zero(v.Field(i))
+			r.zero(v.Field(i))
 		}
 	}
 }

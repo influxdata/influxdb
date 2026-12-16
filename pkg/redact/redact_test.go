@@ -1,6 +1,7 @@
 package redact_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/influxdata/influxdb/pkg/redact"
@@ -146,6 +147,40 @@ func TestRedactInPlace_Edges(t *testing.T) {
 	var nilEmbed secretPtrEmbed
 	require.NoError(t, redact.RedactInPlace(&nilEmbed))
 	require.Nil(t, nilEmbed.credentials)
+
+	// A map or slice that holds itself does not loop.
+	m := map[string]any{"in": Input{Name: "a", Password: "x"}}
+	m["self"] = m
+	require.NoError(t, redact.RedactInPlace(&m))
+	require.Equal(t, Input{Name: "a"}, m["in"])
+	s := make([]any, 2)
+	s[0] = s
+	s[1] = Input{Name: "b", Password: "y"}
+	require.NoError(t, redact.RedactInPlace(&s))
+	require.Equal(t, Input{Name: "b"}, s[1])
+
+	// A NaN key cannot be stored under again; its entry is still redacted,
+	// not duplicated.
+	nan := map[float64]Input{math.NaN(): {Name: "n", Password: "x"}, 1: {Name: "o", Password: "y"}}
+	require.NoError(t, redact.RedactInPlace(&nan))
+	require.Len(t, nan, 2)
+	for k, v := range nan {
+		require.Empty(t, v.Password, "key %v", k)
+	}
+
+	// Clearing a sensitive unexported embedded pointer that points back to
+	// itself does not loop.
+	type loopEmbed struct {
+		*loopEmbed
+		Token string
+	}
+	le := &loopEmbed{Token: "a"}
+	le.loopEmbed = le
+	w := struct {
+		*loopEmbed `sensitive:"true"`
+	}{le}
+	require.NoError(t, redact.RedactInPlace(&w))
+	require.Empty(t, le.Token)
 }
 
 func TestVerifyRedactTags(t *testing.T) {
