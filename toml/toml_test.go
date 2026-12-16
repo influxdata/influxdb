@@ -1825,6 +1825,35 @@ func TestEnvOverride_LeafTypeCSVReplace(t *testing.T) {
 	}
 }
 
+// A CSV value can't set a slice of structs. It is ignored, and reported as
+// unmatched so startup warns about it.
+func TestEnvOverride_NonLeafTypeCSVUnmatched(t *testing.T) {
+	type config struct {
+		Elems []nestedConfig `toml:"elems"`
+	}
+
+	environ := []string{"X_ELEMS=a,b"}
+	env := mapEnv(map[string]string{"X_ELEMS": "a,b"})
+
+	for _, tc := range []struct {
+		name string
+		c    config
+	}{
+		{"nil slice", config{}},
+		{"empty slice", config{Elems: []nestedConfig{}}},
+		{"slice from file", config{Elems: []nestedConfig{{Str: "file", Int: 1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.c
+			appliedVars, err := itoml.ApplyEnvOverrides(env, "X", &c)
+			require.NoError(t, err)
+			require.Equal(t, tc.c, c)
+			require.Empty(t, appliedVars)
+			require.Equal(t, []string{"X_ELEMS"}, itoml.UnmatchedEnvVars(environ, "X", appliedVars))
+		})
+	}
+}
+
 // TestEnvOverride_UnexportedSliceField is a regression test: the struct-field
 // walker let unexported slice fields through, so the slice code paths that
 // call reflect.Value.Set (Append for indexed growth, MakeSlice for unindexed
