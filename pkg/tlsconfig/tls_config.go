@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
+
+	"go.uber.org/zap"
 )
 
 // defaultMinVersion is the oldest version crypto/tls accepts when MinVersion is
@@ -30,7 +31,7 @@ const defaultMaxVersion = Version(tls.VersionTLS13)
 type Config struct {
 	// Ciphers lists the TLS 1.0–1.2 cipher suites allowed. crypto/tls does not
 	// allow TLS 1.3 cipher suites to be configured.
-	Ciphers []CipherSuite `toml:"ciphers"`
+	Ciphers CipherSuites `toml:"ciphers"`
 
 	// MinVersion is the oldest TLS version allowed.
 	MinVersion Version `toml:"min-version"`
@@ -42,7 +43,7 @@ type Config struct {
 	// X25519MLKEM768. Curves that need TLS 1.3, such as the post-quantum ones,
 	// are only used by TLS 1.3 connections. Curves does not limit RSA key
 	// exchange; set MinVersion to TLS 1.3 to allow only these curves.
-	Curves []Curve `toml:"curves"`
+	Curves Curves `toml:"curves"`
 }
 
 func NewConfig() Config {
@@ -146,6 +147,14 @@ func (c Config) Warnings() []string {
 	return warnings
 }
 
+// LogWarnings logs each of warnings about the [tls] section, such as those
+// from Config.Warnings.
+func LogWarnings(log *zap.Logger, warnings []string) {
+	for _, warning := range warnings {
+		log.Warn("TLS configuration warning", zap.String("section", "tls"), zap.String("warning", warning))
+	}
+}
+
 // curveWarnings describes problems with c.Curves, such as curves that
 // max-version disables.
 func (c Config) curveWarnings() []string {
@@ -162,12 +171,12 @@ func (c Config) curveWarnings() []string {
 			addCurve = ", or add a curve usable before TLS 1.3"
 		}
 		warnings = append(warnings, fmt.Sprintf("curves %s require TLS 1.3, but max-version is %s, so no TLS connection can use them; remove max-version and set min-version = %q to use them%s",
-			joinNames(c.Curves), c.MaxVersion, Version(tls.VersionTLS13), addCurve))
+			c.Curves, c.MaxVersion, Version(tls.VersionTLS13), addCurve))
 	case maxBelowTLS13 && len(needTLS13) > 0:
-		warnings = append(warnings, fmt.Sprintf("curves %s require TLS 1.3, but max-version is %s; they have no effect", joinNames(needTLS13), c.MaxVersion))
+		warnings = append(warnings, fmt.Sprintf("curves %s require TLS 1.3, but max-version is %s; they have no effect", needTLS13, c.MaxVersion))
 	case allNeedTLS13 && minVersion < tls.VersionTLS13:
 		warnings = append(warnings, fmt.Sprintf("curves %s require TLS 1.3, so TLS connections older than TLS 1.3 cannot use them; set min-version = %q to allow only TLS 1.3, or add a curve usable before TLS 1.3",
-			joinNames(c.Curves), Version(tls.VersionTLS13)))
+			c.Curves, Version(tls.VersionTLS13)))
 	}
 	return warnings
 }
@@ -187,9 +196,9 @@ func (c Config) cipherSuiteWarnings() []string {
 
 // legacyCipherSuiteWarnings describes problems with each of suites. The caller
 // must have checked that the config allows TLS 1.0–1.2.
-func legacyCipherSuiteWarnings(suites []CipherSuite) []string {
+func legacyCipherSuiteWarnings(suites CipherSuites) []string {
 	var warnings []string
-	var tls13Only, insecure []CipherSuite
+	var tls13Only, insecure CipherSuites
 	hasFallbackSCSV, hasLegacySuite := false, false
 	for _, cs := range suites {
 		if cs == CipherSuite(tls.TLS_FALLBACK_SCSV) {
@@ -200,7 +209,7 @@ func legacyCipherSuiteWarnings(suites []CipherSuite) []string {
 		if !ok {
 			continue
 		}
-		if !suiteUsableBeforeTLS13(info) {
+		if !cs.UsableBeforeTLS13() {
 			tls13Only = append(tls13Only, cs)
 			continue
 		}
@@ -213,21 +222,13 @@ func legacyCipherSuiteWarnings(suites []CipherSuite) []string {
 		warnings = append(warnings, "ciphers: TLS_FALLBACK_SCSV is not a cipher suite and has no effect")
 	}
 	if len(tls13Only) > 0 {
-		warnings = append(warnings, fmt.Sprintf("ciphers %s are TLS 1.3 cipher suites, which cannot be configured; they have no effect", joinNames(tls13Only)))
+		warnings = append(warnings, fmt.Sprintf("ciphers %s are TLS 1.3 cipher suites, which cannot be configured; they have no effect", tls13Only))
 	}
 	if !hasLegacySuite {
 		warnings = append(warnings, "ciphers has no TLS 1.0–1.2 cipher suite, so every connection older than TLS 1.3 will fail")
 	}
 	if len(insecure) > 0 {
-		warnings = append(warnings, fmt.Sprintf("ciphers %s are insecure; use them only for legacy clients", joinNames(insecure)))
+		warnings = append(warnings, fmt.Sprintf("ciphers %s are insecure; use them only for legacy clients", insecure))
 	}
 	return warnings
-}
-
-func joinNames[T fmt.Stringer](values []T) string {
-	names := make([]string, 0, len(values))
-	for _, v := range values {
-		names = append(names, v.String())
-	}
-	return strings.Join(names, ", ")
 }

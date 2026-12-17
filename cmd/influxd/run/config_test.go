@@ -103,7 +103,7 @@ ciphers = ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"]
 	} else if !c.ContinuousQuery.Enabled {
 		t.Fatalf("unexpected continuous query enabled: %v", c.ContinuousQuery.Enabled)
 	}
-	require.Equal(t, []tlsconfig.CipherSuite{tlsconfig.CipherSuite(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)}, c.TLS.Ciphers)
+	require.Equal(t, tlsconfig.CipherSuites{tlsconfig.CipherSuite(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)}, c.TLS.Ciphers)
 }
 
 // Ensure the configuration can be parsed.

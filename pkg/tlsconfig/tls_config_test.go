@@ -13,6 +13,9 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestConfig_NewConfig(t *testing.T) {
@@ -604,6 +607,50 @@ func TestCipherTable_MatchesCryptoTLS(t *testing.T) {
 	// Errors offer only the crypto/tls names of configurable suites: not
 	// legacy aliases, nor TLS 1.3 suites.
 	require.ElementsMatch(t, configurable, cipherTable().available)
+}
+
+func TestCipherSuite_UsableBeforeTLS13(t *testing.T) {
+	for _, tt := range []struct {
+		suite    CipherSuite
+		expected bool
+	}{
+		{CipherSuite(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256), true},
+		{CipherSuite(tls.TLS_RSA_WITH_RC4_128_SHA), true},
+		{CipherSuite(tls.TLS_AES_128_GCM_SHA256), false},
+		{CipherSuite(tls.TLS_FALLBACK_SCSV), false},
+		{0xFFFF, false},
+	} {
+		t.Run(tt.suite.String(), func(t *testing.T) {
+			require.Equal(t, tt.expected, tt.suite.UsableBeforeTLS13())
+		})
+	}
+}
+
+func TestLists_String(t *testing.T) {
+	require.Empty(t, CipherSuites(nil).String())
+	require.Equal(t, "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, 0xFFFF",
+		CipherSuites{CipherSuite(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256), 0xFFFF}.String())
+
+	require.Empty(t, Curves(nil).String())
+	require.Equal(t, "X25519MLKEM768, CurveP256",
+		Curves{Curve(tls.X25519MLKEM768), Curve(tls.CurveP256)}.String())
+
+	// Both satisfy fmt.Stringer, so %s prints the list.
+	require.Equal(t, "curves X25519, MLKEM1024", fmt.Sprintf("curves %s", Curves{Curve(tls.X25519), Curve(tls.MLKEM1024)}))
+}
+
+func TestLogWarnings(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	warnings := []string{"first warning", "second warning"}
+	LogWarnings(zap.New(core), warnings)
+
+	entries := logs.AllUntimed()
+	require.Len(t, entries, len(warnings))
+	for i, entry := range entries {
+		require.Equal(t, zapcore.WarnLevel, entry.Level)
+		require.Equal(t, "TLS configuration warning", entry.Message)
+		require.Equal(t, map[string]any{"section": "tls", "warning": warnings[i]}, entry.ContextMap())
+	}
 }
 
 // TestCurveTable_FindsKnownCurves guards the runtime discovery in curveTable

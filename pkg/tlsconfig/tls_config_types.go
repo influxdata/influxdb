@@ -30,11 +30,17 @@ type Version uint16
 // case-insensitive name.
 type CipherSuite uint16
 
+// CipherSuites is a list of cipher suites.
+type CipherSuites []CipherSuite
+
 // Curve is a TLS key exchange mechanism, such as tls.X25519MLKEM768. crypto/tls
 // calls these curves for historical reasons. In TOML it is the case-insensitive
 // Go name (e.g. "X25519MLKEM768", "CurveP256") or a common IANA or OpenSSL
 // name (e.g. "secp256r1").
 type Curve tls.CurveID
+
+// Curves is a list of curves.
+type Curves []Curve
 
 // nameTable maps case-insensitive names to one kind of TLS identifier, and
 // identifiers back to the name used to print them.
@@ -121,19 +127,13 @@ var cipherSuiteInfo = sync.OnceValue(func() map[CipherSuite]*tls.CipherSuite {
 	return info
 })
 
-// suiteUsableBeforeTLS13 reports whether cs can be used by TLS 1.0–1.2, and so
-// can be configured: crypto/tls ignores TLS 1.3 suites in CipherSuites.
-func suiteUsableBeforeTLS13(cs *tls.CipherSuite) bool {
-	return slices.ContainsFunc(cs.SupportedVersions, func(v uint16) bool { return v < tls.VersionTLS13 })
-}
-
 // cipherTable holds the cipher suites crypto/tls implements, under their
 // crypto/tls names, plus legacy aliases.
 var cipherTable = sync.OnceValue(func() *nameTable[CipherSuite] {
 	nt := newNameTable[CipherSuite]()
 	for _, cs := range slices.Concat(tls.CipherSuites(), tls.InsecureCipherSuites()) {
 		// TLS 1.3 suites are accepted but not offered: they cannot be configured.
-		nt.add(cs.Name, CipherSuite(cs.ID), suiteUsableBeforeTLS13(cs))
+		nt.add(cs.Name, CipherSuite(cs.ID), CipherSuite(cs.ID).UsableBeforeTLS13())
 	}
 	// Accepted before names came from crypto/tls, so they must stay accepted.
 	// The CHACHA20 names are the pre-RFC 7905 spellings that
@@ -284,6 +284,19 @@ func (cs CipherSuite) validate() error {
 	return nil
 }
 
+// String returns the suites' names, separated by ", ".
+func (s CipherSuites) String() string {
+	return joinNames(s)
+}
+
+// UsableBeforeTLS13 reports whether cs can be used by TLS 1.0–1.2, and so can
+// be configured: crypto/tls ignores TLS 1.3 suites in CipherSuites. It is
+// false for a suite crypto/tls does not implement.
+func (cs CipherSuite) UsableBeforeTLS13() bool {
+	info, ok := cipherSuiteInfo()[cs]
+	return ok && slices.ContainsFunc(info.SupportedVersions, func(v uint16) bool { return v < tls.VersionTLS13 })
+}
+
 // String returns the curve's crypto/tls name, e.g. "X25519MLKEM768".
 func (c Curve) String() string {
 	if name, ok := curveTable().name(c); ok {
@@ -315,4 +328,17 @@ func (c Curve) validate() error {
 		return unknownCurve(c.String())
 	}
 	return nil
+}
+
+// String returns the curves' names, separated by ", ".
+func (s Curves) String() string {
+	return joinNames(s)
+}
+
+func joinNames[T fmt.Stringer](values []T) string {
+	names := make([]string, 0, len(values))
+	for _, v := range values {
+		names = append(names, v.String())
+	}
+	return strings.Join(names, ", ")
 }

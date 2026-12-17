@@ -16,6 +16,7 @@ import (
 
 	fluxinit "github.com/influxdata/influxdb/flux/init"
 	"github.com/influxdata/influxdb/logger"
+	"github.com/influxdata/influxdb/pkg/tlsconfig"
 	itoml "github.com/influxdata/influxdb/toml"
 	"go.uber.org/zap"
 )
@@ -141,13 +142,6 @@ func (cmd *Command) logEnvVarDiagnostics(log *zap.Logger, appliedEnvVars []strin
 	}
 }
 
-// logTLSWarnings logs [tls] settings that load but are insecure or have no effect.
-func logTLSWarnings(log *zap.Logger, c *Config) {
-	for _, warning := range c.TLS.Warnings() {
-		log.Warn("TLS configuration warning", zap.String("section", "tls"), zap.String("warning", warning))
-	}
-}
-
 // Run parses the config from args and runs the server.
 func (cmd *Command) Run(args ...string) error {
 	options, config, appliedEnvVars, err := cmd.LoadConfig(args...)
@@ -199,7 +193,7 @@ func (cmd *Command) Run(args ...string) error {
 	// not match any config field).
 	cmd.logEnvVarDiagnostics(cmd.Logger, appliedEnvVars)
 
-	logTLSWarnings(cmd.Logger, config)
+	tlsconfig.LogWarnings(cmd.Logger, config.TLS.Warnings())
 
 	// Write the PID file.
 	if err := cmd.writePIDFile(options.PIDFile); err != nil {
