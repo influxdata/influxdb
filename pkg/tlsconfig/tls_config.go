@@ -47,9 +47,10 @@ func NewConfig() Config {
 	return Config{}
 }
 
-// effectiveMinVersion returns the oldest version c allows.
+// effectiveMinVersion returns the oldest version c allows. SSL3.0 is accepted
+// but not implemented, so TLS 1.0 is the oldest.
 func (c Config) effectiveMinVersion() Version {
-	return cmp.Or(c.MinVersion, defaultMinVersion)
+	return max(cmp.Or(c.MinVersion, defaultMinVersion), tls.VersionTLS10)
 }
 
 // effectiveMaxVersion returns the newest version c allows.

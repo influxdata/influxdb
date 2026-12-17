@@ -383,6 +383,20 @@ func TestConfig_Warnings(t *testing.T) {
 			},
 		},
 		{
+			// SSL3.0 is not implemented, so no version is left for a classic curve.
+			name: "post-quantum only with SSL 3.0 min and max versions",
+			config: Config{
+				MinVersion: versionSSL30,
+				MaxVersion: versionSSL30,
+				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
+			},
+			expected: []string{
+				"min-version SSL3.0: SSLv3 is not supported, so the oldest version allowed is TLS1.0",
+				"max-version SSL3.0 is older than TLS1.0, the oldest version supported; every TLS connection will fail",
+				`curves X25519MLKEM768 require TLS 1.3, but max-version is SSL3.0, so no TLS connection can use them; remove max-version and set min-version = "TLS1.3" to use them`,
+			},
+		},
+		{
 			// No version is left for a classic curve, so adding one is not offered.
 			name: "post-quantum only with a TLS 1.1 max version below the default min version",
 			config: Config{
@@ -771,7 +785,8 @@ func TestConfig_SampleConfigExamples(t *testing.T) {
 	require.NotNil(t, section, "no [tls] section in the sample config")
 
 	names := tlsSettingNames()
-	example := regexp.MustCompile(`(?m)^[ \t]*# ((` + strings.Join(names, "|") + `) = .*)$`)
+	// A bare "# name =" also matches, so an example with no value fails to decode.
+	example := regexp.MustCompile(`(?m)^[ \t]*# ((` + strings.Join(names, "|") + `)[ \t]*=.*)$`)
 	doc := "[tls]\n"
 	var found []string
 	for _, m := range example.FindAllSubmatch(section[1], -1) {
