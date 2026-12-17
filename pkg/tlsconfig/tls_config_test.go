@@ -4,6 +4,11 @@ import (
 	"bytes"
 	"crypto/tls"
 	"fmt"
+	"os"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -715,4 +720,52 @@ func TestConfig_Encode(t *testing.T) {
 	expected, err := section.TLS.Parse()
 	require.NoError(t, err)
 	require.Equal(t, expected, got)
+}
+
+// TestConfig_SampleConfigExamples requires the commented-out [tls] examples in
+// etc/config.sample.toml to load together without warnings and to allow only
+// post-quantum hybrid key exchange, since admins often uncomment all of them.
+func TestConfig_SampleConfigExamples(t *testing.T) {
+	sample, err := os.ReadFile("../../etc/config.sample.toml")
+	require.NoError(t, err)
+
+	// The [tls] section runs to the next section header or the end of the file.
+	section := regexp.MustCompile(`(?ms)^\[tls\]\n(.*?)(?:^\[|\z)`).FindSubmatch(sample)
+	require.NotNil(t, section, "no [tls] section in the sample config")
+
+	names := tlsSettingNames()
+	example := regexp.MustCompile(`(?m)^[ \t]*# ((` + strings.Join(names, "|") + `) = .*)$`)
+	doc := "[tls]\n"
+	var found []string
+	for _, m := range example.FindAllSubmatch(section[1], -1) {
+		doc += string(m[1]) + "\n"
+		found = append(found, string(m[2]))
+	}
+	// ciphers has no example: it has no effect with the examples' TLS 1.3 minimum.
+	expected := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == "ciphers" })
+	require.ElementsMatch(t, expected, found, "each setting needs exactly one example:\n%s", doc)
+
+	var s tlsSection
+	md, err := toml.Decode(doc, &s)
+	require.NoError(t, err, "uncommented examples:\n%s", doc)
+	require.Empty(t, md.Undecoded())
+	require.NoError(t, s.TLS.Validate())
+	require.Empty(t, s.TLS.Warnings())
+
+	// The examples allow only TLS 1.3 with post-quantum hybrid key exchange.
+	require.Equal(t, Version(tls.VersionTLS13), s.TLS.MinVersion)
+	require.NotEmpty(t, s.TLS.Curves)
+	require.Subset(t, []Curve{
+		Curve(tls.X25519MLKEM768), Curve(tls.SecP256r1MLKEM768), Curve(tls.SecP384r1MLKEM1024),
+	}, s.TLS.Curves, "the sample's curves example must list only post-quantum hybrids")
+}
+
+// tlsSettingNames returns the TOML names of Config's settings.
+func tlsSettingNames() []string {
+	var names []string
+	typ := reflect.TypeFor[Config]()
+	for i := range typ.NumField() {
+		names = append(names, regexp.QuoteMeta(typ.Field(i).Tag.Get("toml")))
+	}
+	return names
 }
