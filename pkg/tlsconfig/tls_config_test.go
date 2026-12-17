@@ -237,14 +237,23 @@ func TestConfig_Warnings(t *testing.T) {
 			name:   "SSL 3.0 minimum",
 			config: Config{MinVersion: versionSSL30},
 			expected: []string{
-				"min-version SSL3.0: Go does not implement SSLv3, so the oldest version allowed is TLS1.0",
+				"min-version SSL3.0: SSLv3 is not supported, so the oldest version allowed is TLS1.0",
 			},
 		},
 		{
 			name:   "SSL 3.0 maximum",
 			config: Config{MaxVersion: versionSSL30},
 			expected: []string{
-				"max-version SSL3.0 is older than TLS1.0, the oldest version Go implements; every TLS connection will fail",
+				"max-version SSL3.0 is older than TLS1.0, the oldest version supported; every TLS connection will fail",
+			},
+		},
+		{
+			// The empty range is reported once, not again as min above max.
+			name:   "SSL 3.0 maximum with a min version",
+			config: Config{MinVersion: tls.VersionTLS10, MaxVersion: versionSSL30},
+			expected: []string{
+				"min-version TLS1.0 allows TLS versions older than TLS1.2, which are insecure; use it only for legacy clients",
+				"max-version SSL3.0 is older than TLS1.0, the oldest version supported; every TLS connection will fail",
 			},
 		},
 		{
@@ -287,7 +296,7 @@ func TestConfig_Warnings(t *testing.T) {
 				MinVersion: tls.VersionTLS13,
 			},
 			expected: []string{
-				"ciphers have no effect because min-version is TLS1.3, and Go does not allow TLS 1.3 cipher suites to be configured",
+				"ciphers have no effect because min-version is TLS1.3, and TLS 1.3 cipher suites cannot be configured",
 			},
 		},
 		{
