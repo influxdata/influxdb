@@ -260,7 +260,14 @@ func (r *redactor) zero(v reflect.Value) {
 // visible reports whether encoders see f: an exported field, or an embedded
 // one whose exported fields they promote.
 func visible(f reflect.StructField) bool {
-	return f.IsExported() || f.Anonymous
+	if f.IsExported() {
+		return true
+	}
+	t := f.Type
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return f.Anonymous && t.Kind() == reflect.Struct
 }
 
 func badTag(t reflect.Type, f reflect.StructField, v string) error {
