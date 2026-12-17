@@ -117,19 +117,17 @@ func TestConfig_ValidateReportsEveryError(t *testing.T) {
 		want   []want
 	}{
 		{
-			name: "ciphers, versions and post-quantum only curves",
+			name: "ciphers and versions",
 			config: Config{
 				Ciphers:    []CipherSuite{0xFFFF, 0xFFFE},
 				MinVersion: 0x0200,
 				MaxVersion: 0x9999,
-				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
 			},
 			want: []want{
 				{ErrUnknownCipherSuite, `ciphers: unknown cipher suite: "0xFFFF". available ciphers: `},
 				{ErrUnknownCipherSuite, `ciphers: unknown cipher suite: "0xFFFE". available ciphers: `},
 				{ErrUnknownVersion, `min-version: unknown tls version: "0x0200". available versions: `},
 				{ErrUnknownVersion, `max-version: unknown tls version: "0x9999". available versions: `},
-				{ErrCurvesRequireTLS13, `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves X25519MLKEM768`},
 			},
 		},
 		{
@@ -187,55 +185,6 @@ func TestConfig_ValidateErrors(t *testing.T) {
 			config: Config{Curves: []Curve{Curve(tls.X25519), 0xFFFF}},
 			err:    ErrUnknownCurve,
 			errMsg: `unknown curve: "CurveID(65535)". available curves: `,
-		},
-		{
-			name:   "post-quantum only with the default min version",
-			config: Config{Curves: []Curve{Curve(tls.X25519MLKEM768)}},
-			err:    ErrCurvesRequireTLS13,
-			errMsg: `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves X25519MLKEM768, or add a curve usable before TLS 1.3`,
-		},
-		{
-			name: "post-quantum only with TLS 1.2 allowed",
-			config: Config{
-				MinVersion: tls.VersionTLS12,
-				Curves:     []Curve{Curve(tls.SecP256r1MLKEM768), Curve(tls.SecP384r1MLKEM1024)},
-			},
-			err:    ErrCurvesRequireTLS13,
-			errMsg: `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves SecP256r1MLKEM768, SecP384r1MLKEM1024, or add a curve usable before TLS 1.3`,
-		},
-		{
-			name: "post-quantum only with a TLS 1.2 max version",
-			config: Config{
-				MaxVersion: tls.VersionTLS12,
-				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
-			},
-			err:    ErrCurvesRequireTLS13,
-			errMsg: `every configured curve requires TLS 1.3, but max-version is TLS1.2: remove max-version and set min-version = "TLS1.3" to use curves X25519MLKEM768, or add a curve usable before TLS 1.3`,
-		},
-		{
-			name:   "pure ML-KEM with the default min version",
-			config: Config{Curves: []Curve{Curve(tls.MLKEM1024)}},
-			err:    ErrCurvesRequireTLS13,
-			errMsg: `every configured curve requires TLS 1.3: set min-version = "TLS1.3" to use curves MLKEM1024, or add a curve usable before TLS 1.3`,
-		},
-		{
-			name: "pure ML-KEM with a TLS 1.2 max version",
-			config: Config{
-				MaxVersion: tls.VersionTLS12,
-				Curves:     []Curve{Curve(tls.MLKEM1024)},
-			},
-			err:    ErrCurvesRequireTLS13,
-			errMsg: `every configured curve requires TLS 1.3, but max-version is TLS1.2: remove max-version and set min-version = "TLS1.3" to use curves MLKEM1024, or add a curve usable before TLS 1.3`,
-		},
-		{
-			name: "post-quantum only with a TLS 1.3 min version above a TLS 1.2 max version",
-			config: Config{
-				MinVersion: tls.VersionTLS13,
-				MaxVersion: tls.VersionTLS12,
-				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
-			},
-			err:    ErrCurvesRequireTLS13,
-			errMsg: `every configured curve requires TLS 1.3, but max-version is TLS1.2: remove max-version and set min-version = "TLS1.3" to use curves X25519MLKEM768, or add a curve usable before TLS 1.3`,
 		},
 	}
 
@@ -365,6 +314,75 @@ func TestConfig_Warnings(t *testing.T) {
 			config: Config{Ciphers: []CipherSuite{CipherSuite(tls.TLS_FALLBACK_SCSV), CipherSuite(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)}},
 			expected: []string{
 				"ciphers: TLS_FALLBACK_SCSV is not a cipher suite and has no effect",
+			},
+		},
+		{
+			name:   "post-quantum only with the default min version",
+			config: Config{Curves: []Curve{Curve(tls.X25519MLKEM768)}},
+			expected: []string{
+				`curves X25519MLKEM768 require TLS 1.3, so TLS connections older than TLS 1.3 cannot use them; set min-version = "TLS1.3" to allow only TLS 1.3, or add a curve usable before TLS 1.3`,
+			},
+		},
+		{
+			name: "post-quantum only with TLS 1.2 allowed",
+			config: Config{
+				MinVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.SecP256r1MLKEM768), Curve(tls.SecP384r1MLKEM1024)},
+			},
+			expected: []string{
+				`curves SecP256r1MLKEM768, SecP384r1MLKEM1024 require TLS 1.3, so TLS connections older than TLS 1.3 cannot use them; set min-version = "TLS1.3" to allow only TLS 1.3, or add a curve usable before TLS 1.3`,
+			},
+		},
+		{
+			name:   "pure ML-KEM with the default min version",
+			config: Config{Curves: []Curve{Curve(tls.MLKEM1024)}},
+			expected: []string{
+				`curves MLKEM1024 require TLS 1.3, so TLS connections older than TLS 1.3 cannot use them; set min-version = "TLS1.3" to allow only TLS 1.3, or add a curve usable before TLS 1.3`,
+			},
+		},
+		{
+			name: "post-quantum only with a TLS 1.2 max version",
+			config: Config{
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
+			},
+			expected: []string{
+				`curves X25519MLKEM768 require TLS 1.3, but max-version is TLS1.2, so no TLS connection can use them; remove max-version and set min-version = "TLS1.3" to use them, or add a curve usable before TLS 1.3`,
+			},
+		},
+		{
+			name: "pure ML-KEM with a TLS 1.2 max version",
+			config: Config{
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.MLKEM1024)},
+			},
+			expected: []string{
+				`curves MLKEM1024 require TLS 1.3, but max-version is TLS1.2, so no TLS connection can use them; remove max-version and set min-version = "TLS1.3" to use them, or add a curve usable before TLS 1.3`,
+			},
+		},
+		{
+			// No version is left for a classic curve, so adding one is not offered.
+			name: "post-quantum only with a TLS 1.3 min version above a TLS 1.2 max version",
+			config: Config{
+				MinVersion: tls.VersionTLS13,
+				MaxVersion: tls.VersionTLS12,
+				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
+			},
+			expected: []string{
+				"min-version TLS1.3 is newer than max-version TLS1.2; every TLS connection will fail",
+				`curves X25519MLKEM768 require TLS 1.3, but max-version is TLS1.2, so no TLS connection can use them; remove max-version and set min-version = "TLS1.3" to use them`,
+			},
+		},
+		{
+			// No version is left for a classic curve, so adding one is not offered.
+			name: "post-quantum only with a TLS 1.1 max version below the default min version",
+			config: Config{
+				MaxVersion: tls.VersionTLS11,
+				Curves:     []Curve{Curve(tls.X25519MLKEM768)},
+			},
+			expected: []string{
+				"max-version TLS1.1 is older than TLS1.2, the default min-version; every TLS connection will fail unless min-version is set to TLS1.1 or older",
+				`curves X25519MLKEM768 require TLS 1.3, but max-version is TLS1.1, so no TLS connection can use them; remove max-version and set min-version = "TLS1.3" to use them`,
 			},
 		},
 		{
@@ -678,6 +696,14 @@ func TestConfig_CurvesFromTOMLAndEnv(t *testing.T) {
 				CurvePreferences: []tls.CurveID{tls.X25519, tls.X25519MLKEM768},
 			},
 		},
+		{
+			// Only TLS 1.3 connections can use these; Warnings says so.
+			name: "post-quantum only without a min version",
+			doc:  "[tls]\ncurves = [\"X25519MLKEM768\"]\n",
+			expected: &tls.Config{
+				CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -688,13 +714,8 @@ func TestConfig_CurvesFromTOMLAndEnv(t *testing.T) {
 		})
 	}
 
-	// Post-quantum only without TLS 1.3 is refused after decoding.
-	got, err := loadTLS("[tls]\ncurves = [\"X25519MLKEM768\"]\n", nil)
-	require.ErrorIs(t, err, ErrCurvesRequireTLS13)
-	require.Nil(t, got)
-
 	// An unknown curve from env is refused.
-	got, err = loadTLS("", envMap(map[string]string{"INFLUXDB_TLS_CURVES": "X25519,kyber"}))
+	got, err := loadTLS("", envMap(map[string]string{"INFLUXDB_TLS_CURVES": "X25519,kyber"}))
 	require.ErrorIs(t, err, ErrUnknownCurve)
 	require.Nil(t, got)
 }
@@ -724,7 +745,7 @@ func TestConfig_Encode(t *testing.T) {
 
 // TestConfig_SampleConfigExamples requires the commented-out [tls] examples in
 // etc/config.sample.toml to load together without warnings and to allow only
-// post-quantum hybrid key exchange, since admins often uncomment all of them.
+// post-quantum key exchange, since admins often uncomment all of them.
 func TestConfig_SampleConfigExamples(t *testing.T) {
 	sample, err := os.ReadFile("../../etc/config.sample.toml")
 	require.NoError(t, err)
@@ -752,12 +773,12 @@ func TestConfig_SampleConfigExamples(t *testing.T) {
 	require.NoError(t, s.TLS.Validate())
 	require.Empty(t, s.TLS.Warnings())
 
-	// The examples allow only TLS 1.3 with post-quantum hybrid key exchange.
+	// The examples allow only TLS 1.3 with post-quantum key exchange.
 	require.Equal(t, Version(tls.VersionTLS13), s.TLS.MinVersion)
 	require.NotEmpty(t, s.TLS.Curves)
 	require.Subset(t, []Curve{
-		Curve(tls.X25519MLKEM768), Curve(tls.SecP256r1MLKEM768), Curve(tls.SecP384r1MLKEM1024),
-	}, s.TLS.Curves, "the sample's curves example must list only post-quantum hybrids")
+		Curve(tls.MLKEM1024), Curve(tls.X25519MLKEM768), Curve(tls.SecP256r1MLKEM768), Curve(tls.SecP384r1MLKEM1024),
+	}, s.TLS.Curves, "the sample's curves example must list only ML-KEM curves")
 }
 
 // tlsSettingNames returns the TOML names of Config's settings.
