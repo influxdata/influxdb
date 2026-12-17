@@ -988,14 +988,19 @@ func applyEnvOverridesSlice(getenv GetenvFunc, prefix string, element reflect.Va
 		if idx < element.Len() {
 			f := element.Index(idx)
 
-			// Apply the unindexed environment variable as a default value, if available.
-			// Finding a default environment value does not count when considering if we continue
-			// extending the slice, so we throw the found return value away.
-			defaultResult, err := applyEnvOverrides(getenv, prefix, f, indexStructKey(structKey, idx))
-			if err != nil {
-				return envOverrideResult{}, err
+			// For non-leaf types, apply the unindexed environment variable as a default value,
+			// if available. Finding a default environment value does not count when considering
+			// if we continue extending the slice, so we throw the found return value away.
+			// Defaulting is skipped for leaf element types. Otherwise, overriding a list
+			// with a comma-delimited environment variable value fails with an unable to parse error.
+			// Assume that the value is a comma-delimited list for them.
+			if !isLeafType(element.Type().Elem()) {
+				defaultResult, err := applyEnvOverrides(getenv, prefix, f, indexStructKey(structKey, idx))
+				if err != nil {
+					return envOverrideResult{}, err
+				}
+				sliceResult.mergeAllVars(defaultResult)
 			}
-			sliceResult.mergeAllVars(defaultResult)
 
 			// Apply the indexed environment variable as an override value.
 			indexedResult, err := applyEnvOverrides(getenv, indexedEnvName, f, indexStructKey(structKey, idx))

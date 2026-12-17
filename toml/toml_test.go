@@ -1607,6 +1607,98 @@ func TestEnvOverride_LeafTypeUnindexedErasesExisting(t *testing.T) {
 	}
 }
 
+// TestEnvOverride_LeafTypeCSVReplace verifies proper overrides
+// for slices of leaf types from CSV environment variable values.
+func TestEnvOverride_LeafTypeCSVReplace(t *testing.T) {
+	type config struct {
+		Ints      []int            `toml:"ints"`
+		Durations []itoml.Duration `toml:"durations"`
+		Sizes     []itoml.Size     `toml:"sizes"`
+	}
+
+	env := mapEnv(map[string]string{
+		"X_INTS":      "7,8,9",
+		"X_DURATIONS": "1m,2m,3m",
+		"X_SIZES":     "2gib", // single element, not CSV; explicit IEC unit since bare "g" is SI on 2.x
+	})
+	expected := config{
+		Ints: []int{7, 8, 9},
+		Durations: []itoml.Duration{
+			itoml.Duration(1 * time.Minute),
+			itoml.Duration(2 * time.Minute),
+			itoml.Duration(3 * time.Minute),
+		},
+		Sizes: []itoml.Size{itoml.Size(2 * 1024 * 1024 * 1024)},
+	}
+
+	for _, tc := range []struct {
+		name string
+		c    config
+	}{
+		{"slice grows, sizes empty", config{
+			Ints:      []int{1, 2},
+			Durations: []itoml.Duration{itoml.Duration(time.Hour), itoml.Duration(2 * time.Hour)},
+			Sizes:     []itoml.Size{},
+		}},
+		{"slice grows, sizes nil", config{
+			Ints:      []int{1, 2},
+			Durations: []itoml.Duration{itoml.Duration(time.Hour), itoml.Duration(2 * time.Hour)},
+			Sizes:     nil,
+		}},
+		{"slice shrinks", config{
+			Ints: []int{1, 2, 3, 4},
+			Durations: []itoml.Duration{
+				itoml.Duration(time.Hour),
+				itoml.Duration(2 * time.Hour),
+				itoml.Duration(3 * time.Hour),
+				itoml.Duration(4 * time.Hour),
+			},
+			Sizes: []itoml.Size{
+				itoml.Size(1 * 1024 * 1024),
+				itoml.Size(2 * 1024 * 1024),
+				itoml.Size(4 * 1024 * 1024),
+			},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.c
+			appliedVars, err := itoml.ApplyEnvOverrides(env, "X", &c)
+			require.NoError(t, err)
+			require.Equal(t, expected, c)
+			require.Equal(t, []string{"X_DURATIONS", "X_INTS", "X_SIZES"}, appliedVars)
+		})
+	}
+}
+
+// A CSV value can't set a slice of structs. It is ignored, and reported as
+// unmatched so startup warns about it.
+func TestEnvOverride_NonLeafTypeCSVUnmatched(t *testing.T) {
+	type config struct {
+		Elems []nestedConfig `toml:"elems"`
+	}
+
+	environ := []string{"X_ELEMS=a,b"}
+	env := mapEnv(map[string]string{"X_ELEMS": "a,b"})
+
+	for _, tc := range []struct {
+		name string
+		c    config
+	}{
+		{"nil slice", config{}},
+		{"empty slice", config{Elems: []nestedConfig{}}},
+		{"slice from file", config{Elems: []nestedConfig{{Str: "file", Int: 1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.c
+			appliedVars, err := itoml.ApplyEnvOverrides(env, "X", &c)
+			require.NoError(t, err)
+			require.Equal(t, tc.c, c)
+			require.Empty(t, appliedVars)
+			require.Equal(t, []string{"X_ELEMS"}, itoml.UnmatchedEnvVars(environ, "X", appliedVars))
+		})
+	}
+}
+
 // TestEnvOverride_UnexportedSliceField is a regression test: the struct-field
 // walker let unexported slice fields through, so the slice code paths that
 // call reflect.Value.Set (Append for indexed growth, MakeSlice for unindexed
