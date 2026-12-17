@@ -65,7 +65,7 @@ RUN groupadd -g 1500 rust \
 # Ensure we are ready with cargo hakari and cargo deny. Keep the
 # cargo-deny version in sync with .circleci/scripts/install-cargo-deny.bash.
 RUN cargo install cargo-hakari && \
-    cargo install cargo-deny --locked --version 0.20.2 && \
+    cargo install cargo-deny --locked --version 0.22.3 && \
     chown -R rust:rust /usr/local/cargo
 
 USER rust

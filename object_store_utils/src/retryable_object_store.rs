@@ -156,6 +156,51 @@ pub trait RetryableObjectStore: ObjectStore {
         .await
     }
 
+    /// GET an object and materialize its body, retrying the two together.
+    ///
+    /// [`Self::get_with_retries`] retries only the request. The body arrives
+    /// as a stream afterwards, and that stream can fail on its own; a caller
+    /// that resolves it after the retry has ended sees a transient network
+    /// error as a hard failure. This method puts the request and the body read
+    /// inside one retried unit, so a failed body read starts a fresh request.
+    ///
+    /// Returns the object metadata alongside the bytes, because a caller that
+    /// needs the ETag or version must read them from the same response the
+    /// bytes came from.
+    async fn get_bytes_with_default_retries(
+        &self,
+        path: &Path,
+        context_message: String,
+    ) -> Result<(ObjectMeta, Bytes)> {
+        self.get_bytes_with_retries(path, context_message, get_default_retry_params())
+            .await
+    }
+
+    /// [`Self::get_bytes_with_default_retries`] with explicit retry parameters.
+    async fn get_bytes_with_retries(
+        &self,
+        path: &Path,
+        context_message: String,
+        retry_params: RetryParams,
+    ) -> Result<(ObjectMeta, Bytes)> {
+        let store = self;
+
+        retry_operation(
+            retry_params,
+            context_message,
+            "get_bytes",
+            path,
+            Some(|err| !matches!(err, ObjectStoreError::NotFound { .. })),
+            || async {
+                let result = store.get(path).await?;
+                let meta = result.meta.clone();
+                let bytes = result.bytes().await?;
+                Ok((meta, bytes))
+            },
+        )
+        .await
+    }
+
     async fn get_opts_with_default_retries(
         &self,
         path: &Path,
