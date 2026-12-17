@@ -24,7 +24,8 @@ const defaultMaxVersion = Version(tls.VersionTLS13)
 // is reported with its line in the configuration file.
 //
 // The section can only restrict TLS, apart from enabling older protocol
-// versions and cipher suites for legacy clients. Settings that weaken
+// versions and cipher suites for legacy clients, and key exchanges that are
+// off by default, such as MLKEM1024. Settings that weaken
 // verification, such as tls.Config.InsecureSkipVerify, are deliberately absent.
 type Config struct {
 	// Ciphers lists the TLS 1.0–1.2 cipher suites allowed. crypto/tls does not
@@ -118,7 +119,7 @@ func (c Config) Parse() (*tls.Config, error) {
 // Warnings describes settings in c that are allowed but are insecure, have no
 // effect, or make TLS connections fail. They are allowed because configurations
 // using them loaded before, and so a misjudged combination cannot block
-// startup. Values Validate rejects are skipped.
+// startup. Warnings assumes c is valid; call Validate first.
 func (c Config) Warnings() []string {
 	var warnings []string
 

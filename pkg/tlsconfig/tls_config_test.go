@@ -609,7 +609,7 @@ func TestCipherTable_MatchesCryptoTLS(t *testing.T) {
 // TestCurveTable_FindsKnownCurves guards the runtime discovery in curveTable
 // against changes to the format of tls.CurveID.String.
 func TestCurveTable_FindsKnownCurves(t *testing.T) {
-	for _, id := range []tls.CurveID{tls.CurveP256, tls.CurveP384, tls.CurveP521, tls.X25519, tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024} {
+	for _, id := range []tls.CurveID{tls.CurveP256, tls.CurveP384, tls.CurveP521, tls.X25519, tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024} {
 		name, ok := curveTable().name(Curve(id))
 		require.True(t, ok, "curve %d not discovered", id)
 		require.Equal(t, id.String(), name)
