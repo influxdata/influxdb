@@ -175,7 +175,7 @@ func (c Config) cipherSuiteWarnings() []string {
 func legacyCipherSuiteWarnings(suites []CipherSuite) []string {
 	var warnings []string
 	var tls13Only, insecure []CipherSuite
-	hasFallbackSCSV, usableBeforeTLS13 := false, false
+	hasFallbackSCSV, hasLegacySuite := false, false
 	for _, cs := range suites {
 		if cs == CipherSuite(tls.TLS_FALLBACK_SCSV) {
 			hasFallbackSCSV = true
@@ -189,7 +189,7 @@ func legacyCipherSuiteWarnings(suites []CipherSuite) []string {
 			tls13Only = append(tls13Only, cs)
 			continue
 		}
-		usableBeforeTLS13 = true
+		hasLegacySuite = true
 		if info.Insecure {
 			insecure = append(insecure, cs)
 		}
@@ -200,7 +200,7 @@ func legacyCipherSuiteWarnings(suites []CipherSuite) []string {
 	if len(tls13Only) > 0 {
 		warnings = append(warnings, fmt.Sprintf("ciphers %s are TLS 1.3 cipher suites, which cannot be configured; they have no effect", joinNames(tls13Only)))
 	}
-	if !usableBeforeTLS13 {
+	if !hasLegacySuite {
 		warnings = append(warnings, "ciphers has no TLS 1.0–1.2 cipher suite, so every connection older than TLS 1.3 will fail")
 	}
 	if len(insecure) > 0 {
