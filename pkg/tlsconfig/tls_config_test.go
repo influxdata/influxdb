@@ -569,14 +569,18 @@ func TestVersionTable_FindsKnownVersions(t *testing.T) {
 // TestCipherTable_MatchesCryptoTLS checks every suite crypto/tls implements is
 // accepted under its crypto/tls name.
 func TestCipherTable_MatchesCryptoTLS(t *testing.T) {
-	all := append(tls.CipherSuites(), tls.InsecureCipherSuites()...)
-	for _, cs := range all {
+	var configurable []string
+	for _, cs := range slices.Concat(tls.CipherSuites(), tls.InsecureCipherSuites()) {
 		got, ok := cipherTable().lookup(cs.Name)
 		require.True(t, ok, "cipher suite %s not accepted", cs.Name)
 		require.Equal(t, CipherSuite(cs.ID), got)
+		if slices.ContainsFunc(cs.SupportedVersions, func(v uint16) bool { return v < tls.VersionTLS13 }) {
+			configurable = append(configurable, cs.Name)
+		}
 	}
-	// Only crypto/tls names are offered in errors, not the legacy aliases.
-	require.Len(t, cipherTable().available, len(all))
+	// Errors offer only the crypto/tls names of configurable suites: not
+	// legacy aliases, nor TLS 1.3 suites.
+	require.ElementsMatch(t, configurable, cipherTable().available)
 }
 
 // TestCurveTable_FindsKnownCurves guards the runtime discovery in curveTable
@@ -606,10 +610,13 @@ func TestConfig_UnknownCipherListsAvailable(t *testing.T) {
 	require.ErrorContains(t, err, `unknown cipher suite: "bogus"`)
 
 	// The advice is only useful if it names ciphers the user can actually pick.
-	require.ErrorContains(t, err, "TLS_AES_128_GCM_SHA256")
+	require.ErrorContains(t, err, "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
 	require.ErrorContains(t, err, "TLS_RSA_WITH_AES_128_CBC_SHA")
 
-	// Legacy aliases are accepted but not suggested.
+	// TLS 1.3 suites and legacy aliases are accepted but not suggested.
+	require.NotContains(t, err.Error(), "TLS_AES_128_GCM_SHA256")
+	require.NotContains(t, err.Error(), "TLS_AES_256_GCM_SHA384")
+	require.NotContains(t, err.Error(), "TLS_CHACHA20_POLY1305_SHA256")
 	require.NotContains(t, err.Error(), "TLS_FALLBACK_SCSV")
 	require.NotContains(t, err.Error(), "CHACHA20_POLY1305,")
 }

@@ -179,7 +179,7 @@ func legacyCipherSuiteWarnings(suites []CipherSuite) []string {
 		if !ok {
 			continue
 		}
-		if !slices.ContainsFunc(info.SupportedVersions, func(v uint16) bool { return v < tls.VersionTLS13 }) {
+		if !suiteUsableBeforeTLS13(info) {
 			tls13Only = append(tls13Only, cs)
 			continue
 		}

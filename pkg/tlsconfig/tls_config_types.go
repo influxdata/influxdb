@@ -45,8 +45,8 @@ type nameTable[T ~uint16] struct {
 	// names holds the name each value is printed with: the first name added.
 	names map[T]string
 
-	// available lists, sorted, the printed names of the values crypto/tls
-	// reported. Error messages offer these and not legacy aliases.
+	// available lists, sorted, the printed names error messages offer: not
+	// legacy aliases, nor values accepted only for compatibility.
 	available []string
 }
 
@@ -54,13 +54,14 @@ func newNameTable[T ~uint16]() *nameTable[T] {
 	return &nameTable[T]{values: make(map[string]T), names: make(map[T]string)}
 }
 
-// add registers name for v. Add the names crypto/tls reports (discovered) before
-// aliases, so a value is printed with the crypto/tls name.
-func (nt *nameTable[T]) add(name string, v T, discovered bool) {
+// add registers name for v, listing it in error messages if offer is set. Add
+// the names crypto/tls reports before aliases, so a value is printed with the
+// crypto/tls name.
+func (nt *nameTable[T]) add(name string, v T, offer bool) {
 	nt.values[strings.ToUpper(name)] = v
 	if _, ok := nt.names[v]; !ok {
 		nt.names[v] = name
-		if discovered {
+		if offer {
 			nt.available = append(nt.available, name)
 		}
 	}
@@ -120,12 +121,19 @@ var cipherSuiteInfo = sync.OnceValue(func() map[CipherSuite]*tls.CipherSuite {
 	return info
 })
 
+// suiteUsableBeforeTLS13 reports whether cs can be used by TLS 1.0–1.2, and so
+// can be configured: crypto/tls ignores TLS 1.3 suites in CipherSuites.
+func suiteUsableBeforeTLS13(cs *tls.CipherSuite) bool {
+	return slices.ContainsFunc(cs.SupportedVersions, func(v uint16) bool { return v < tls.VersionTLS13 })
+}
+
 // cipherTable holds the cipher suites crypto/tls implements, under their
 // crypto/tls names, plus legacy aliases.
 var cipherTable = sync.OnceValue(func() *nameTable[CipherSuite] {
 	nt := newNameTable[CipherSuite]()
 	for _, cs := range slices.Concat(tls.CipherSuites(), tls.InsecureCipherSuites()) {
-		nt.add(cs.Name, CipherSuite(cs.ID), true)
+		// TLS 1.3 suites are accepted but not offered: they cannot be configured.
+		nt.add(cs.Name, CipherSuite(cs.ID), suiteUsableBeforeTLS13(cs))
 	}
 	// Accepted before names came from crypto/tls, so they must stay accepted.
 	// The CHACHA20 names are the pre-RFC 7905 spellings that
