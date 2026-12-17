@@ -1309,14 +1309,25 @@ impl std::fmt::Display for ReauthingObjectStore {
     }
 }
 
+/// Whether a `Generic` error from the S3 client can mean the request's credentials expired.
+///
+/// S3 names an expired token with the `ExpiredToken` code in the response body. A response to HEAD
+/// has no body, so there an expired token is a bare `400`, which can't be told apart from another
+/// bad request. The status is read from the `Debug` output because the client's error type is
+/// private to `object_store`.
+#[cfg(any(test, feature = "aws"))]
+fn may_be_expired_credentials(source: &dyn std::fmt::Debug, head: bool) -> bool {
+    let msg = format!("{source:?}");
+    msg.contains("ExpiredToken") || (head && msg.contains("status: 400"))
+}
+
 #[cfg(any(test, feature = "aws"))]
 macro_rules! retry_if_unauthenticated {
-    ($self:ident, $expression:expr) => {
+    ($self:ident, head = $head:expr, $expression:expr) => {
         match $expression {
             Ok(v) => Ok(v),
             Err(object_store::Error::Generic { store, source, }) => {
-                let msg = format!("{source:?}");
-                if msg.contains("ExpiredToken") {
+                if may_be_expired_credentials(&source, $head) {
                     let path = $self.credential_reloader.path.display();
                     warn!(error = ?source, "authentication with object store failed, attempting to reload credentials from {path}");
                     let _ = $self.credential_reloader.check_and_update().await;
@@ -1333,7 +1344,10 @@ macro_rules! retry_if_unauthenticated {
             }
             Err(e) => Err(e),
         }
-    }
+    };
+    ($self:ident, $expression:expr) => {
+        retry_if_unauthenticated!($self, head = false, $expression)
+    };
 }
 
 #[cfg(any(test, feature = "aws"))]
@@ -1358,6 +1372,7 @@ impl object_store::ObjectStore for ReauthingObjectStore {
     ) -> object_store::Result<GetResult> {
         retry_if_unauthenticated!(
             self,
+            head = options.head,
             self.inner
                 .as_ref()
                 .get_opts(location, options.clone())
@@ -1387,8 +1402,7 @@ impl object_store::ObjectStore for ReauthingObjectStore {
                     inner.list(prefix.as_ref())
                 }
                 Some(Err(object_store::Error::Generic { source, .. })) => {
-                    let msg = format!("{source:?}");
-                    if msg.contains("ExpiredToken") {
+                    if may_be_expired_credentials(source, false) {
                         let path = credential_reloader.path.display();
                         warn!(error = ?source, "authentication with object store failed (ExpiredToken), attempting to reload credentials from {path}");
                         credential_reloader.check_and_update().await;

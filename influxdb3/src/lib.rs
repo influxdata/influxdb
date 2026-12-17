@@ -172,8 +172,9 @@ impl Command {
 
 pub fn startup(args: Vec<String>) -> Result<(), std::io::Error> {
     // Install the default rustls crypto provider (ring) before any TLS usage.
-    // Required when both ring and aws-lc-rs are in the dependency tree.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Required when both ring and aws-lc-rs are in the dependency tree, and for the
+    // TLS users that do not name a provider, such as gRPC and the outbound HTTP clients.
+    let _ = influxdb3_server::rustls_ring_provider().install_default();
 
     #[cfg(unix)]
     install_crash_handler(); // attempt to render a useful stacktrace to stderr

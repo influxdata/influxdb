@@ -14,9 +14,9 @@
 #
 set -euo pipefail
 
-VERSION="0.20.2"
-SHA256_X86_64="9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
-SHA256_AARCH64="995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d"
+VERSION="0.22.3"
+SHA256_X86_64="f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+SHA256_AARCH64="7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d"
 
 if command -v cargo-deny >/dev/null &&
   [ "$(cargo deny --version 2>/dev/null || true)" = "cargo-deny $VERSION" ]; then
