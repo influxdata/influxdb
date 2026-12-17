@@ -40,7 +40,8 @@ type Config struct {
 
 	// Curves lists the key exchange mechanisms allowed, such as
 	// X25519MLKEM768. Curves that need TLS 1.3, such as the post-quantum ones,
-	// are only used by TLS 1.3 connections.
+	// are only used by TLS 1.3 connections. Curves does not limit RSA key
+	// exchange; set MinVersion to TLS 1.3 to allow only these curves.
 	Curves []Curve `toml:"curves"`
 }
 
