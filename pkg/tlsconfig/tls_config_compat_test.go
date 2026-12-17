@@ -162,8 +162,9 @@ func TestCompat_Documents(t *testing.T) {
 			expected: nil,
 		},
 		{
-			// The commented-out example in etc/config.sample.toml.
-			name: "sample config example",
+			// The commented-out example etc/config.sample.toml showed before
+			// names came from crypto/tls.
+			name: "old sample config example",
 			doc: `
 [tls]
   ciphers = [
