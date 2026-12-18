@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dustin/go-humanize"
+	"github.com/influxdata/influxdb/pkg/redact"
 	"github.com/spf13/pflag"
 )
 
@@ -742,7 +743,7 @@ type Defaulter interface {
 }
 
 // Interface types used by the reflect-based traversals below. Computing these
-// once at package scope keeps VerifyConfigType and isLeafType free of repeated
+// once at package scope keeps VerifyDefaulterExists and isLeafType free of repeated
 // reflect.TypeOf calls.
 var (
 	defaulterType       = reflect.TypeOf((*Defaulter)(nil)).Elem()
@@ -766,7 +767,7 @@ func requiresDefaulter(elemType reflect.Type) bool {
 	return true
 }
 
-// walkForConfigType is the recursive worker used by VerifyConfigType. It
+// walkForConfigType is the recursive worker used by VerifyDefaulterExists. It
 // walks the type tree rooted at t and returns a list of messages describing
 // anything that would prevent the type from serving as a config:
 //   - slice element types that must implement Defaulter but don't
@@ -823,7 +824,7 @@ func walkForConfigType(t reflect.Type, path string, stack map[reflect.Type]bool)
 	return nil
 }
 
-// VerifyConfigType walks the type tree of cfg and reports an error if the
+// VerifyDefaulterExists walks the type tree of cfg and reports an error if the
 // type cannot serve as a valid configuration root. It currently checks:
 //   - slice element types that would be appended via indexed env var
 //     overrides must implement Defaulter
@@ -838,13 +839,13 @@ func walkForConfigType(t reflect.Type, path string, stack map[reflect.Type]bool)
 // `toml:"-"` and unexported fields are skipped because ApplyEnvOverrides
 // skips them too.
 //
-// VerifyConfigType is intended to be called from a test in the package that
+// VerifyDefaulterExists is intended to be called from a test in the package that
 // owns the config root, as a CI safety net for the conventions that a config
 // type must satisfy.
-func VerifyConfigType(cfg interface{}) error {
+func VerifyDefaulterExists(cfg interface{}) error {
 	rootType := reflect.TypeOf(cfg)
 	if rootType == nil {
-		return errors.New("VerifyConfigType: cfg is nil")
+		return errors.New("VerifyDefaulterExists: cfg is nil")
 	}
 	rootName := rootType.String()
 	if rootType.Kind() == reflect.Pointer {
@@ -856,10 +857,17 @@ func VerifyConfigType(cfg interface{}) error {
 
 	violations := walkForConfigType(rootType, rootName, make(map[reflect.Type]bool))
 	if len(violations) > 0 {
-		return fmt.Errorf("toml.VerifyConfigType found %d violation(s):\n  %s",
+		return fmt.Errorf("toml.VerifyDefaulterExists found %d violation(s):\n  %s",
 			len(violations), strings.Join(violations, "\n  "))
 	}
 	return nil
+}
+
+// VerifyConfigType reports every convention cfg breaks as a config root: the
+// checks of VerifyDefaulterExists and of redact.VerifyRedactTags. Call it from
+// a test in the package that owns the config root.
+func VerifyConfigType(cfg interface{}) error {
+	return errors.Join(redact.VerifyRedactTags(cfg), VerifyDefaulterExists(cfg))
 }
 
 // GetenvFunc is a function that matches os.Getenv.

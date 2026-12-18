@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+	"github.com/influxdata/influxdb/pkg/redact"
 	th "github.com/influxdata/influxdb/pkg/testing/helper"
 	"github.com/influxdata/influxdb/pkg/tlsconfig"
 	"github.com/influxdata/influxdb/services/httpd"
@@ -255,4 +256,12 @@ access-log-status-filters = ["4xxx"]
 			t.Errorf("%d. config parsing error was not correct: got=%q want=%q", i, got, want)
 		}
 	}
+}
+
+// TestConfig_Redact pins which [http] settings are secret.
+func TestConfig_Redact(t *testing.T) {
+	c := httpd.NewConfig()
+	c.SharedSecret = "s3cr3t"
+	require.NoError(t, redact.RedactInPlace(&c))
+	require.Equal(t, httpd.NewConfig(), c)
 }
