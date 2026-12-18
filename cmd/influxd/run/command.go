@@ -16,6 +16,7 @@ import (
 
 	fluxinit "github.com/influxdata/influxdb/flux/init"
 	"github.com/influxdata/influxdb/logger"
+	"github.com/influxdata/influxdb/pkg/tlsconfig"
 	itoml "github.com/influxdata/influxdb/toml"
 	"go.uber.org/zap"
 )
@@ -191,6 +192,8 @@ func (cmd *Command) Run(args ...string) error {
 	// environment variable overrides were applied (and which were set but did
 	// not match any config field).
 	cmd.logEnvVarDiagnostics(cmd.Logger, appliedEnvVars)
+
+	tlsconfig.LogWarnings(cmd.Logger, config.TLS.Warnings())
 
 	// Write the PID file.
 	if err := cmd.writePIDFile(options.PIDFile); err != nil {

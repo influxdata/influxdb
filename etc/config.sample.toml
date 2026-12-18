@@ -743,19 +743,32 @@
 ###
 
 [tls]
-  # Determines the available set of cipher suites. See https://golang.org/pkg/crypto/tls/#pkg-constants
-  # for a list of available ciphers, which depends on the version of Go (use the query
-  # SHOW DIAGNOSTICS to see the version of Go used to build InfluxDB). If not specified, uses
-  # the default settings from Go's crypto/tls package.
-  # ciphers = [
-  #   "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305",
-  #   "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305",
-  # ]
+  # All settings in the tls section are case-insensitive. An unknown name is an
+  # error, and the error lists the names you can use. Settings that are accepted
+  # but insecure or have no effect are logged as warnings at startup.
+  #
+  # The examples below, uncommented together, allow only TLS 1.3 with post-quantum key
+  # exchange. Clients without support for both cannot connect.
 
-  # Minimum version of the tls protocol that will be negotiated. If not specified, uses the
-  # default settings from Go's crypto/tls package.
-  # min-version = "tls1.2"
+  # "ciphers" determines the available set of TLS 1.0-1.2 cipher suites. TLS 1.3 cipher suites
+  # cannot be configured, so this setting has no effect with the TLS 1.3 minimum in the examples,
+  # and has no example. See https://pkg.go.dev/crypto/tls#pkg-constants for the accepted cipher
+  # suite names. If not specified, a default set of secure cipher suites is used. Cipher names are
+  # case-insensitive, and invalid names are an error. The order of the cipher names is ignored.
 
-  # Maximum version of the tls protocol that will be negotiated. If not specified, uses the
-  # default settings from Go's crypto/tls package.
+  # Minimum version of the tls protocol that will be negotiated: tls1.0, tls1.1, tls1.2, or
+  # tls1.3. Versions older than tls1.2 are insecure; use them only for legacy clients. If not
+  # specified, the minimum is tls1.2. Post-quantum key exchange requires tls1.3.
+  # min-version = "tls1.3"
+
+  # Maximum version of the tls protocol that will be negotiated. If not specified, the maximum
+  # is tls1.3.
   # max-version = "tls1.3"
+
+  # Determines the available set of curves, or key exchange methods. Accepts the names listed at
+  # https://pkg.go.dev/crypto/tls#CurveID as well as common aliases for ECC curves such as
+  # secp256r1. The order is ignored. If not specified, post-quantum hybrid key exchange is
+  # preferred, with classical key exchange for clients that do not support it.
+  # The example lists MLKEM1024, which is ML-KEM alone, and the post-quantum hybrids, which
+  # combine ML-KEM with a classical curve.
+  # curves = ["MLKEM1024", "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"]
