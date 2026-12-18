@@ -37,6 +37,7 @@ import (
 	"github.com/influxdata/influxdb/monitor/diagnostics"
 	"github.com/influxdata/influxdb/pkg/testing/assert"
 	"github.com/influxdata/influxdb/query"
+	"github.com/influxdata/influxdb/services/continuous_querier"
 	"github.com/influxdata/influxdb/services/httpd"
 	"github.com/influxdata/influxdb/services/meta"
 	"github.com/influxdata/influxdb/storage/reads"
@@ -2828,6 +2829,37 @@ func TestHandlerDebugVars(t *testing.T) {
 			if !cmp.Equal(got, exp) {
 				t.Errorf("unexpected keys; -got/+exp\n%s", cmp.Diff(got, exp))
 			}
+		})
+
+		// The cq statistic must serialize in the same name/tags/values
+		// envelope as every other statistic, under the key "cq", so that
+		// consumers of /debug/vars (e.g. Telegraf's inputs.influxdb) can
+		// parse it. The statistic comes from the real continuous query
+		// service, given the tags the handler passes to the monitor.
+		t.Run("cq uses the name/tags/values envelope", func(t *testing.T) {
+			h := NewHandler(false)
+			cqs := continuous_querier.NewService(continuous_querier.NewConfig())
+			h.Monitor.StatisticsFn = func(tags map[string]string) ([]*monitor.Statistic, error) {
+				var out []*monitor.Statistic
+				for _, s := range cqs.Statistics(tags) {
+					out = append(out, &monitor.Statistic{Statistic: s})
+				}
+				return out, nil
+			}
+			req := MustNewRequest("GET", "/debug/vars", nil)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
+			got := read(t, w.Body, Ignored...)
+			require.Contains(t, got, "cq")
+			require.Equal(t, map[string]interface{}{
+				"name": "cq",
+				"tags": nil,
+				"values": map[string]interface{}{
+					"queryOk":   float64(0),
+					"queryFail": float64(0),
+				},
+			}, got["cq"])
 		})
 	})
 
