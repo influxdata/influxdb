@@ -102,7 +102,8 @@ pub struct TracingConfig {
     ///
     /// Only used if `--traces-exporter` is "jaeger".
     #[clap(
-        long = "traces-jaeger-debug-name",
+        long = "traces-exporter-jaeger-debug-name",
+        alias = "traces-jaeger-debug-name",
         env = "TRACES_EXPORTER_JAEGER_DEBUG_NAME",
         default_value = "jaeger-debug-id",
         action
@@ -115,7 +116,8 @@ pub struct TracingConfig {
     ///
     /// Only used if `--traces-exporter` is "jaeger".
     #[clap(
-        long = "traces-jaeger-tags",
+        long = "traces-exporter-jaeger-tags",
+        alias = "traces-jaeger-tags",
         env = "TRACES_EXPORTER_JAEGER_TAGS",
         value_delimiter = ',',
         action
@@ -211,4 +213,38 @@ fn jaeger_exporter(config: &TracingConfig) -> Result<Arc<AsyncExporter>> {
     }
 
     Ok(Arc::new(AsyncExporter::new(jaeger)))
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::TracingConfig;
+
+    #[test]
+    fn jaeger_flags_use_exporter_prefix_with_legacy_aliases() {
+        let config = TracingConfig::try_parse_from([
+            "test",
+            "--traces-exporter-jaeger-debug-name",
+            "debug-id",
+            "--traces-exporter-jaeger-tags",
+            "env=prod,region=eu-1",
+        ])
+        .expect("exporter-prefixed flags should parse");
+        assert_eq!(config.traces_jaeger_debug_name, "debug-id");
+        let tags = config.traces_jaeger_tags.expect("tags should be set");
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].key(), "env");
+
+        let legacy = TracingConfig::try_parse_from([
+            "test",
+            "--traces-jaeger-debug-name",
+            "legacy-id",
+            "--traces-jaeger-tags",
+            "env=prod",
+        ])
+        .expect("legacy flags should remain accepted");
+        assert_eq!(legacy.traces_jaeger_debug_name, "legacy-id");
+        assert_eq!(legacy.traces_jaeger_tags.expect("tags should be set").len(), 1);
+    }
 }
