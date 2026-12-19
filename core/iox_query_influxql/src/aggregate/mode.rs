@@ -21,7 +21,6 @@ use datafusion::{
         function::{AccumulatorArgs, StateFieldsArgs},
     },
 };
-use itertools::Itertools;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct ModeUDF {
@@ -138,8 +137,13 @@ impl ModeAccumulator {
     }
 
     fn mode(&self) -> Result<ScalarValue> {
-        // This algorithm is effectively copied from the original in Influxdb 1.x
+        // This follows the documented InfluxQL semantics: the most frequent
+        // value wins and ties are broken by the earliest occurrence of the
+        // value. It is based on the original implementation in InfluxDB 1.x
         // https://github.com/influxdata/influxdb/blob/903b8cd0ea70daf3733a90978c579dc42b6f088c/query/call_iterator.go#L667
+        // but does not reproduce the tie-breaking bug reported in
+        // https://github.com/influxdata/influxdb/issues/26127, where the
+        // smallest value was returned when every value occurred exactly once.
 
         if self.point_values.len() == 1 {
             return Ok(self.point_values[0].clone());
@@ -149,43 +153,37 @@ impl ModeAccumulator {
             self.point_times.iter().map(from_timestamp).collect();
         let point_times = point_times?;
 
-        let points = self.point_values.iter().zip(point_times);
-        let mut sorted_points = points
-            .sorted_by(|a, b| a.partial_cmp(b).expect("unstable sorting encountered"))
-            .peekable();
+        let mut points: Vec<(&ScalarValue, i64)> =
+            self.point_values.iter().zip(point_times).collect();
 
-        let mut curr_freq = 0;
-        let mut most_freq = 0;
-        let mut curr_mode: &ScalarValue;
-        let mut most_mode: &ScalarValue;
-        let mut curr_time;
-        let mut most_time;
-
-        // Presets the values from the first point
-        match sorted_points.peek() {
-            Some((value, time)) => {
-                curr_mode = value;
-                most_mode = value;
-                curr_time = *time;
-                most_time = *time;
-            }
-            None => return ScalarValue::try_from(&self.data_type), // We have an empty set of points
+        if points.is_empty() {
+            return ScalarValue::try_from(&self.data_type);
         }
 
-        for (value, time) in sorted_points {
-            if value != curr_mode {
-                curr_freq = 1;
-                curr_mode = value;
-                curr_time = time;
-                continue;
+        // Sort by value so that equal values are adjacent. Values that do not
+        // compare, i.e., NaN floats, are treated as equal for sorting; the
+        // grouping below uses equality, so they still form their own groups.
+        points.sort_by(|a, b| a.0.partial_cmp(b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut most_mode = points[0].0;
+        let mut most_freq = 0;
+        let mut most_time = i64::MAX;
+
+        let mut idx = 0;
+        while idx < points.len() {
+            let value = points[idx].0;
+            let mut curr_freq = 0;
+            let mut curr_time = i64::MAX;
+            while idx < points.len() && points[idx].0 == value {
+                curr_freq += 1;
+                curr_time = curr_time.min(points[idx].1);
+                idx += 1;
             }
-            curr_freq += 1;
-            if most_freq > curr_freq || (most_freq == curr_freq && curr_time > most_time) {
-                continue;
+            if curr_freq > most_freq || (curr_freq == most_freq && curr_time < most_time) {
+                most_freq = curr_freq;
+                most_mode = value;
+                most_time = curr_time;
             }
-            most_freq = curr_freq;
-            most_mode = value;
-            most_time = time;
         }
 
         Ok(most_mode.clone())
@@ -267,5 +265,104 @@ fn from_timestamp(time: &ScalarValue) -> Result<i64> {
             "expected TimestampNanosecond for mode timestamp, got {}",
             sv.data_type()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{Float64Array, Int64Array, StringArray, TimestampNanosecondArray};
+    use arrow::datatypes::TimeUnit;
+
+    fn mode_of(values: ArrayRef, times: Vec<i64>) -> ScalarValue {
+        let mut acc = ModeAccumulator::new(
+            values.data_type().clone(),
+            DataType::Timestamp(TimeUnit::Nanosecond, None),
+        );
+        let times: ArrayRef = Arc::new(TimestampNanosecondArray::from(times));
+        acc.update_batch(&[values, times]).unwrap();
+        acc.evaluate().unwrap()
+    }
+
+    #[test]
+    fn ties_are_broken_by_earliest_occurrence() {
+        // Every value occurs once: the smallest value used to win, but the
+        // value that occurred first should.
+        assert_eq!(
+            mode_of(
+                Arc::new(Float64Array::from(vec![2.0, 1.0, 4.0, 0.0])),
+                vec![0, 1, 2, 3],
+            ),
+            ScalarValue::Float64(Some(2.0))
+        );
+
+        // Repeated values: the value whose first occurrence is earliest wins.
+        assert_eq!(
+            mode_of(
+                Arc::new(Float64Array::from(vec![0.0, 0.0, 2.0, 2.0])),
+                vec![4, 5, 0, 1],
+            ),
+            ScalarValue::Float64(Some(2.0))
+        );
+    }
+
+    #[test]
+    fn most_frequent_value_wins() {
+        assert_eq!(
+            mode_of(
+                Arc::new(Int64Array::from(vec![1, 1, 2, 2, 2, 3])),
+                vec![5, 6, 0, 1, 2, 3],
+            ),
+            ScalarValue::Int64(Some(2))
+        );
+    }
+
+    #[test]
+    fn earliest_time_within_a_value_is_used() {
+        // Both values occur twice. The occurrences of 2 are out of time order,
+        // but its earliest one (1) is before the earliest occurrence of 1 (5).
+        assert_eq!(
+            mode_of(
+                Arc::new(Float64Array::from(vec![2.0, 2.0, 1.0, 1.0])),
+                vec![9, 1, 5, 6],
+            ),
+            ScalarValue::Float64(Some(2.0))
+        );
+    }
+
+    #[test]
+    fn null_values_are_ignored() {
+        assert_eq!(
+            mode_of(
+                Arc::new(Float64Array::from(vec![
+                    Some(1.0),
+                    None,
+                    Some(1.0),
+                    Some(2.0),
+                ])),
+                vec![0, 1, 2, 3],
+            ),
+            ScalarValue::Float64(Some(1.0))
+        );
+    }
+
+    #[test]
+    fn string_values_are_supported() {
+        assert_eq!(
+            mode_of(
+                Arc::new(StringArray::from(vec!["b", "a", "b", "c"])),
+                vec![0, 1, 2, 3],
+            ),
+            ScalarValue::Utf8(Some("b".to_string()))
+        );
+    }
+
+    #[test]
+    fn empty_input_yields_null() {
+        let mut acc = ModeAccumulator::new(
+            DataType::Float64,
+            DataType::Timestamp(TimeUnit::Nanosecond, None),
+        );
+        assert_eq!(acc.evaluate().unwrap(), ScalarValue::Float64(None));
     }
 }
