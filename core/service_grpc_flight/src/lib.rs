@@ -303,7 +303,7 @@ impl Error {
         // limit msg length
         let mut msg = err.to_string();
         if msg.len() > 2_000 {
-            msg = format!("{}...", &msg[..2_000]);
+            msg = format!("{}...", &msg[..msg.floor_char_boundary(2_000)]);
         }
 
         let code = match err.into_inner() {
@@ -2043,5 +2043,22 @@ mod tests {
         assert_code(&svc, Code::Ok, request("Bearer GOOD")).await;
         assert_code(&svc, Code::PermissionDenied, request("Bearer BAD")).await;
         assert_code(&svc, Code::Unavailable, request("Bearer UGLY")).await;
+    }
+
+    #[test]
+    fn status_message_truncation_respects_utf8_boundaries() {
+        // Place a two-byte character so that it straddles the 2000-byte
+        // truncation point of the status message.
+        let prefix_len = Error::UnsupportedMessageType {
+            description: String::new(),
+        }
+        .to_string()
+        .len();
+        let description = format!("{}é", "a".repeat(1_999 - prefix_len));
+        let status = Error::UnsupportedMessageType { description }.into_status();
+
+        assert!(status.message().starts_with("Unsupported message type: "));
+        assert!(status.message().ends_with("..."));
+        assert!(status.message().len() <= 2_000 + 3);
     }
 }
