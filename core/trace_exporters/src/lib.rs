@@ -245,6 +245,9 @@ mod tests {
         ])
         .expect("legacy flags should remain accepted");
         assert_eq!(legacy.traces_jaeger_debug_name, "legacy-id");
-        assert_eq!(legacy.traces_jaeger_tags.expect("tags should be set").len(), 1);
+        assert_eq!(
+            legacy.traces_jaeger_tags.expect("tags should be set").len(),
+            1
+        );
     }
 }
