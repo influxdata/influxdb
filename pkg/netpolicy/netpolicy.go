@@ -269,6 +269,10 @@ func (p *Policy) Listen(network, address string) (net.Listener, error) {
 // ResolveUDPAddr is net.ResolveUDPAddr under p. It refuses to resolve when p
 // refuses UDP, since the only use of the result is a UDP socket.
 func (p *Policy) ResolveUDPAddr(network, address string) (*net.UDPAddr, error) {
+	// net.ResolveUDPAddr takes "" to mean "udp".
+	if network == "" {
+		network = "udp"
+	}
 	n, err := p.Network(network)
 	if err != nil {
 		return nil, err
@@ -340,20 +344,17 @@ func (p *Policy) Dialer(base *net.Dialer) *net.Dialer {
 	return d
 }
 
-// checkDial is the Dialer's check of a socket about to connect. Go passes a
-// family-specific network ("tcp4", "udp6", ...) and the resolved address.
+// checkDial is the Dialer's check of a socket about to connect. Go passes the
+// socket's family-specific network ("tcp4", "udp6", ...) and the resolved
+// address, whose host is empty when dialing the local system (":8086").
 func (p *Policy) checkDial(network, address string) error {
 	if isUnix(network) {
 		return nil
 	}
-	if err := p.checkUDP(network); err != nil {
+	if _, err := p.Network(network); err != nil {
 		return err
 	}
-	ap, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return err
-	}
-	return p.checkIP(ap.Addr())
+	return p.CheckAddress(address)
 }
 
 // checkUDPAddr is checkIP for a UDP address, which may be nil.

@@ -448,6 +448,34 @@ func TestPolicy_Dialer(t *testing.T) {
 		}
 	})
 
+	// Go dials an empty host as the local system and checks it with no IP.
+	t.Run("empty host", func(t *testing.T) {
+		skipWithoutLoopback(t, "127.0.0.1")
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer func() { require.NoError(t, ln.Close()) }()
+		addr := ":" + port(t, ln)
+
+		for _, p := range []*netpolicy.Policy{deny, ipv4} {
+			c, err := p.Dialer(nil).Dial("tcp", addr)
+			require.NoError(t, err, p.IPFamily())
+			require.NoError(t, c.Close())
+		}
+
+		// Plain "tcp" with an empty host opens an IPv4 socket.
+		c, err := ipv6.Dialer(nil).Dial("tcp", addr)
+		require.ErrorIs(t, err, netpolicy.ErrIPFamilyNotAllowed)
+		require.Nil(t, c)
+
+		skipWithoutLoopback(t, "::1")
+		ln6, err := net.Listen("tcp", "[::1]:0")
+		require.NoError(t, err)
+		defer func() { require.NoError(t, ln6.Close()) }()
+		c, err = ipv6.Dialer(nil).Dial("tcp6", ":"+port(t, ln6))
+		require.NoError(t, err)
+		require.NoError(t, c.Close())
+	})
+
 	t.Run("UDP deny", func(t *testing.T) {
 		skipWithoutLoopback(t, "127.0.0.1")
 		c, err := deny.Dialer(nil).Dial("udp", "127.0.0.1:9")
@@ -605,6 +633,25 @@ func TestPolicy_UDP(t *testing.T) {
 				require.Nil(t, c)
 			})
 		}
+	})
+
+	// net.ResolveUDPAddr takes "" to mean "udp".
+	t.Run("empty network", func(t *testing.T) {
+		for _, p := range []*netpolicy.Policy{deny, netpolicy.New(netpolicy.Options{UDP: netpolicy.UDPPolicy(7)})} {
+			a, err := p.ResolveUDPAddr("", "127.0.0.1:9")
+			require.ErrorIs(t, err, netpolicy.ErrUDPDenied, p.UDP())
+			require.Nil(t, a)
+		}
+
+		a, err := ipv6.ResolveUDPAddr("", "[::1]:9")
+		require.NoError(t, err)
+		require.Equal(t, "[::1]:9", a.String())
+		a, err = ipv4.ResolveUDPAddr("", "127.0.0.1:9")
+		require.NoError(t, err)
+		require.Equal(t, "127.0.0.1:9", a.String())
+		a, err = ipv4.ResolveUDPAddr("", "[::1]:9")
+		require.ErrorIs(t, err, netpolicy.ErrIPFamilyNotAllowed)
+		require.Nil(t, a)
 	})
 
 	t.Run("nil policy allows UDP", func(t *testing.T) {
