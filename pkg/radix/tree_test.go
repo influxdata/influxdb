@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"reflect"
+	"sync"
 	"testing"
 )
 
@@ -61,6 +62,31 @@ func TestRadix(t *testing.T) {
 		}
 	}
 
+}
+
+func TestRadixConcurrentInsert(t *testing.T) {
+	r := New()
+
+	const (
+		writers = 8
+		keys    = 100
+	)
+
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for k := 0; k < keys; k++ {
+				r.Insert([]byte(fmt.Sprintf("%d-%d", w, k)), k)
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	if got, exp := r.Len(), writers*keys; got != exp {
+		t.Fatalf("bad length: %v %v", got, exp)
+	}
 }
 
 func TestDeletePrefix(t *testing.T) {
