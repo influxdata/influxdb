@@ -85,7 +85,15 @@ func TestRadixConcurrentInsert(t *testing.T) {
 	wg.Wait()
 
 	if got, exp := r.Len(), writers*keys; got != exp {
-		t.Fatalf("bad length: %v %v", got, exp)
+		t.Fatalf("got %d keys, want %d", got, exp)
+	}
+	for w := 0; w < writers; w++ {
+		for k := 0; k < keys; k++ {
+			key := []byte(fmt.Sprintf("%d-%d", w, k))
+			if got, ok := r.Get(key); !ok || got != k {
+				t.Fatalf("Get(%q) = %d, %t; want %d, true", key, got, ok, k)
+			}
+		}
 	}
 }
 
