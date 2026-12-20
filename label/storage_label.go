@@ -16,7 +16,7 @@ func (s *Store) CreateLabel(ctx context.Context, tx kv.Tx, l *influxdb.Label) er
 	// if the provided ID is invalid, or already maps to an existing Auth, then generate a new one
 	id, err := s.generateSafeID(ctx, tx, labelBucket)
 	if err != nil {
-		return nil
+		return err
 	}
 	l.ID = id
 

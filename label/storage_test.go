@@ -322,3 +322,31 @@ func TestDeleteLabelMapping_ResourceType(t *testing.T) {
 	}))
 	require.Empty(t, mappedLabels())
 }
+
+func TestCreateLabel_IDGenerationFailure(t *testing.T) {
+	ctx := context.Background()
+	kvStore := inmem.NewKVStore()
+	require.NoError(t, all.Up(ctx, zaptest.NewLogger(t), kvStore))
+	s, err := label.NewStore(kvStore)
+	require.NoError(t, err)
+
+	// Create a label so that its ID is already taken.
+	require.NoError(t, s.Update(ctx, func(tx kv.Tx) error {
+		var err error
+		mock.SetIDForFunc(&s.IDGenerator, 1, func() {
+			err = s.CreateLabel(ctx, tx, &influxdb.Label{Name: "existing", OrgID: 1})
+		})
+		return err
+	}))
+
+	// An ID generator that always returns the taken ID exhausts its attempts,
+	// and the failure must be reported to the caller.
+	var createErr error
+	require.NoError(t, s.Update(ctx, func(tx kv.Tx) error {
+		mock.SetIDForFunc(&s.IDGenerator, 1, func() {
+			createErr = s.CreateLabel(ctx, tx, &influxdb.Label{Name: "new", OrgID: 1})
+		})
+		return nil
+	}))
+	require.ErrorIs(t, createErr, label.ErrFailureGeneratingID)
+}
