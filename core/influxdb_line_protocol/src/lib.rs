@@ -1205,7 +1205,7 @@ const TAG_VALUE_DELIMITERS: &[char] = TAG_KEY_DELIMITERS;
 const FIELD_KEY_DELIMITERS: &[char] = TAG_KEY_DELIMITERS;
 
 /// Characters to escape when writing string values in fields
-const FIELD_VALUE_STRING_DELIMITERS: &[char] = &['"', '\\']; // " Close quotes for buggy editor
+const FIELD_VALUE_STRING_DELIMITERS: &[char] = &['"', '\\'];
 
 /// Writes a `&str` value to `f`, escaping all characters in
 /// `escaping_specificiation`.
@@ -2736,24 +2736,16 @@ her"#,
     #[test]
     fn test_many_canonical_escape() {
         let input = r#"bananas,tag1=\\\\\\0 test=42i"#;
-        let want_tag_value = r#"\\\0"#;
-
-        // Parse the input and assert the tag value is correctly escaped.
         let parsed = parse(input).unwrap();
-        assert_eq!(
-            parsed[0].tag_value("tag1").unwrap().as_str(),
-            want_tag_value
-        );
+        assert_eq!(parsed[0].tag_value("tag1").unwrap().as_str(), r#"\\\0"#);
+        assert_eq!(parsed[0].to_string(), input);
+    }
 
-        // Convert the parsed form into the canonical representation.
-        let input2 = parsed[0].to_string();
-
-        // Which should match the first parsed output.
-        let parsed = parse(&input2).unwrap();
-        assert_eq!(
-            parsed[0].tag_value("tag1").unwrap().as_str(),
-            want_tag_value
-        );
+    #[test]
+    fn test_canonical_backslashes() {
+        let input = r#"meas\\name,tag\\key=tag\\value field\\key="trailing\\""#;
+        let parsed = parse(input).unwrap();
+        assert_eq!(parsed[0].to_string(), input);
     }
 
     /// Assert that the field named `field_name` has a float value
