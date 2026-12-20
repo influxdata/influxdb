@@ -598,7 +598,11 @@ func decodeUpdateAuthorizationRequest(ctx context.Context, r *http.Request) (*up
 
 	upd := &influxdb.AuthorizationUpdate{}
 	if err := json.NewDecoder(r.Body).Decode(upd); err != nil {
-		return nil, err
+		return nil, &errors.Error{
+			Code: errors.EInvalid,
+			Msg:  "invalid json structure",
+			Err:  err,
+		}
 	}
 
 	return &updateAuthorizationRequest{

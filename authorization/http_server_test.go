@@ -648,6 +648,40 @@ func TestService_handleGetAuthorization(t *testing.T) {
 	}
 }
 
+func TestService_handleUpdateAuthorizationInvalidBody(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "missing body"},
+		{name: "invalid json", body: `{`},
+		{name: "invalid field type", body: `{"status": 1}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := NewHTTPAuthHandler(zaptest.NewLogger(t), &mock.AuthorizationService{}, &tenantService{})
+
+			r := httptest.NewRequest("PATCH", "http://any.url", bytes.NewReader([]byte(tt.body)))
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("id", "020f755c3c082000")
+			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+
+			w := httptest.NewRecorder()
+			handler.handleUpdateAuthorization(w, r)
+
+			res := w.Result()
+			require.Equal(t, http.StatusBadRequest, res.StatusCode)
+
+			var resp struct {
+				Code string `json:"code"`
+			}
+			require.NoError(t, json.NewDecoder(res.Body).Decode(&resp))
+			require.Equal(t, errors.EInvalid, resp.Code)
+		})
+	}
+}
+
 func TestGetAuthorizationsWithNames(t *testing.T) {
 	t.Parallel()
 
