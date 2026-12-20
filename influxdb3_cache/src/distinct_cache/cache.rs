@@ -135,7 +135,7 @@ impl DistinctCache {
                 is_new = true;
                 (row.time, peek.is_some().then(Node::default))
             });
-            *last_seen = row.time;
+            *last_seen = (*last_seen).max(row.time);
             if let Some(node) = node {
                 target = node;
             } else {
@@ -301,13 +301,10 @@ impl Node {
     /// node is empty.
     fn remove_before(&mut self, time_ns: i64) -> bool {
         self.0.retain(|_, (last_seen, node)| {
-            // Note that for a branch node, the `last_seen` time will be the greatest of
-            // all its nodes, so an entire branch can be removed if its value has not been seen since
-            // before `time_ns`, hence the short-curcuit here:
             *last_seen > time_ns
-                || node
+                && node
                     .as_mut()
-                    .is_some_and(|node| !node.remove_before(time_ns))
+                    .is_none_or(|node| !node.remove_before(time_ns))
         });
         self.0.is_empty()
     }

@@ -321,12 +321,29 @@ async fn cache_pruning() {
         &[records]
     );
 
+    for (host, timestamp) in [("fresh", 950), ("expired", 900)] {
+        let rows = writer
+            .write_lp_to_rows(
+                format!("cpu,region=us-east,host={host} usage=100"),
+                timestamp,
+            )
+            .await;
+        for row in rows {
+            cache.push(&row);
+        }
+    }
     time_provider.set(Time::from_timestamp_nanos(1_000));
     cache.prune();
-    assert!(
-        cache.data.0.is_empty(),
-        "expired entries should be removed from the cache tree, not just filtered from results"
-    );
+    assert_eq!(cache.state.cardinality, 1);
+    assert_eq!(cache.data.0.len(), 1);
+    let records = cache
+        .to_record_batch(cache.arrow_schema(), &Default::default(), None, None)
+        .unwrap();
+    assert_eq!(records.num_rows(), 1);
+
+    time_provider.set(Time::from_timestamp_nanos(1_100));
+    cache.prune();
+    assert!(cache.data.0.is_empty());
 }
 
 #[tokio::test]
