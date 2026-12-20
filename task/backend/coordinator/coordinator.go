@@ -109,6 +109,10 @@ func NewCoordinator(log *zap.Logger, scheduler scheduler.Scheduler, executor Exe
 
 // TaskCreated asks the Scheduler to schedule the newly created task
 func (c *Coordinator) TaskCreated(ctx context.Context, task *taskmodel.Task) error {
+	if task.Status == string(taskmodel.TaskInactive) {
+		return nil
+	}
+
 	t, err := NewSchedulableTask(task)
 
 	if err != nil {
