@@ -159,7 +159,7 @@ loop:
 // Insert is used to add a newentry or update
 // an existing entry. Returns if inserted.
 func (t *Tree) Insert(s []byte, v int) (int, bool) {
-	t.mu.RLock()
+	t.mu.Lock()
 
 	var parent *node
 	n := t.root
@@ -171,7 +171,7 @@ func (t *Tree) Insert(s []byte, v int) (int, bool) {
 			if n.isLeaf() {
 				old := n.leaf.val
 
-				t.mu.RUnlock()
+				t.mu.Unlock()
 				return old, false
 			}
 
@@ -182,7 +182,7 @@ func (t *Tree) Insert(s []byte, v int) (int, bool) {
 			}
 			t.size++
 
-			t.mu.RUnlock()
+			t.mu.Unlock()
 			return v, true
 		}
 
@@ -209,7 +209,7 @@ func (t *Tree) Insert(s []byte, v int) (int, bool) {
 			parent.addEdge(e)
 			t.size++
 
-			t.mu.RUnlock()
+			t.mu.Unlock()
 			return v, true
 		}
 
@@ -249,7 +249,7 @@ func (t *Tree) Insert(s []byte, v int) (int, bool) {
 		if len(search) == 0 {
 			child.leaf = leaf
 
-			t.mu.RUnlock()
+			t.mu.Unlock()
 			return v, true
 		}
 
@@ -262,7 +262,7 @@ func (t *Tree) Insert(s []byte, v int) (int, bool) {
 			},
 		})
 
-		t.mu.RUnlock()
+		t.mu.Unlock()
 		return v, true
 	}
 }
