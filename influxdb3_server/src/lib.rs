@@ -589,11 +589,19 @@ fn setup_tls(
     Error,
 > {
     let certs = CertificateDer::pem_file_iter(cert_file)
-        .map_err(|e| Error::TlsConfig(format!("Error reading certs: {e}")))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| Error::TlsConfig(format!("Error reading certs: {e}")))?;
-    let key = PrivateKeyDer::from_pem_file(key_file)
-        .map_err(|e| Error::TlsConfig(format!("Error reading private key: {e}")))?;
+        .and_then(|certs| certs.collect())
+        .map_err(|e| {
+            Error::TlsConfig(format!(
+                "Error reading TLS certificate from {}: {e}",
+                cert_file.display()
+            ))
+        })?;
+    let key = PrivateKeyDer::from_pem_file(key_file).map_err(|e| {
+        Error::TlsConfig(format!(
+            "Error reading TLS private key from {}: {e}",
+            key_file.display()
+        ))
+    })?;
     Ok((tcp_listener, certs, key))
 }
 
