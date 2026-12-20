@@ -200,6 +200,9 @@ func decodeDeleteRequest(ctx context.Context, r *http.Request, orgSvc influxdb.O
 
 		var walkError error
 		influxql.WalkFunc(expr, func(e influxql.Node) {
+			if walkError != nil {
+				return
+			}
 			if v, ok := e.(*influxql.BinaryExpr); ok {
 				switch v.Op {
 				case influxql.EQ:
