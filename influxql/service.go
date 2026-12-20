@@ -32,7 +32,7 @@ var proxyModeString = [...]string{
 }
 
 func (i ProxyMode) String() string {
-	if int(i) > len(proxyModeString) {
+	if int(i) >= len(proxyModeString) {
 		return "invalid"
 	}
 	return proxyModeString[i]
@@ -73,10 +73,10 @@ var requestModeString = [...]string{
 }
 
 func (i RequestMode) String() string {
-	if int(i) > len(requestModeString) {
+	if int(i) >= len(requestModeString) {
 		return "invalid"
 	}
-	return proxyModeString[i]
+	return requestModeString[i]
 }
 
 func (i *RequestMode) Set(v string) (err error) {
