@@ -115,7 +115,20 @@ impl PartitionEvaluator for PercentRowNumberPartitionEvaluator {
 /// <https://github.com/influxdata/influxdb/blob/75a8bcfae2af7b0043933be9f96b98c0741ceee3/influxql/query/call_iterator.go#L1087>.
 fn percentile_idx(len: usize, percentile: f64) -> Option<usize> {
     match TryInto::<usize>::try_into(((len as f64) * percentile / 100.0 + 0.5).floor() as isize) {
-        Ok(idx) if 0 < idx && idx < len => Some(idx),
+        Ok(idx) if 0 < idx && idx <= len => Some(idx),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentile_idx_row_range() {
+        assert_eq!(percentile_idx(10, 50.0), Some(5));
+        assert_eq!(percentile_idx(10, 100.0), Some(10));
+        assert_eq!(percentile_idx(3, 90.0), Some(3));
+        assert_eq!(percentile_idx(10, 0.0), None);
     }
 }
