@@ -157,16 +157,20 @@ func (h *OrgHandler) handleGetOrgs(w http.ResponseWriter, r *http.Request) {
 
 	if id := qp.Get("orgID"); id != "" {
 		i, err := platform.IDFromString(id)
-		if err == nil {
-			filter.ID = i
+		if err != nil {
+			h.api.Err(w, r, err)
+			return
 		}
+		filter.ID = i
 	}
 
 	if id := qp.Get("userID"); id != "" {
 		i, err := platform.IDFromString(id)
-		if err == nil {
-			filter.UserID = i
+		if err != nil {
+			h.api.Err(w, r, err)
+			return
 		}
+		filter.UserID = i
 	}
 
 	orgs, _, err := h.orgSvc.FindOrganizations(r.Context(), filter, *opts)
