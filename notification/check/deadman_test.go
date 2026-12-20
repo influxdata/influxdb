@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/influxdata/influxdb/v2"
+	"github.com/influxdata/influxdb/v2/kit/platform/errors"
 	"github.com/influxdata/influxdb/v2/notification"
 	"github.com/influxdata/influxdb/v2/notification/check"
 	"github.com/influxdata/influxdb/v2/query/fluxlang"
@@ -200,4 +201,28 @@ data
 		})
 	}
 
+}
+
+func TestDeadman_MissingDurations(t *testing.T) {
+	for _, tt := range []struct {
+		field     string
+		timeSince *notification.Duration
+		staleTime *notification.Duration
+	}{
+		{field: "TimeSince", staleTime: mustDuration("10m")},
+		{field: "StaleTime", timeSince: mustDuration("1m")},
+	} {
+		t.Run(tt.field, func(t *testing.T) {
+			d := check.Deadman{Base: goodBase, TimeSince: tt.timeSince, StaleTime: tt.staleTime}
+			d.Query.Text = `from(bucket: "foo") |> range(start: -1d)`
+
+			err := d.Valid(fluxlang.DefaultService)
+			require.Equal(t, errors.EInvalid, errors.ErrorCode(err))
+			require.Contains(t, errors.ErrorMessage(err), tt.field)
+
+			_, err = d.GenerateFlux(fluxlang.DefaultService)
+			require.Equal(t, errors.EInvalid, errors.ErrorCode(err))
+			require.Contains(t, errors.ErrorMessage(err), tt.field)
+		})
+	}
 }

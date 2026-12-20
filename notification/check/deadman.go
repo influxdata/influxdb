@@ -8,6 +8,7 @@ import (
 	"github.com/influxdata/flux/ast"
 	"github.com/influxdata/flux/ast/astutil"
 	"github.com/influxdata/influxdb/v2"
+	"github.com/influxdata/influxdb/v2/kit/platform/errors"
 	"github.com/influxdata/influxdb/v2/notification"
 	"github.com/influxdata/influxdb/v2/notification/flux"
 	"github.com/influxdata/influxdb/v2/query"
@@ -32,6 +33,30 @@ func (c Deadman) Type() string {
 	return "deadman"
 }
 
+// Valid checks the base fields and the durations used by the deadman task.
+func (c Deadman) Valid(lang fluxlang.FluxLanguageService) error {
+	if err := c.Base.Valid(lang); err != nil {
+		return err
+	}
+	return c.validateDurations()
+}
+
+func (c Deadman) validateDurations() error {
+	if c.TimeSince == nil {
+		return &errors.Error{
+			Code: errors.EInvalid,
+			Msg:  "Deadman Check TimeSince must exist",
+		}
+	}
+	if c.StaleTime == nil {
+		return &errors.Error{
+			Code: errors.EInvalid,
+			Msg:  "Deadman Check StaleTime must exist",
+		}
+	}
+	return nil
+}
+
 // GenerateFlux returns a flux script for the Deadman provided.
 func (c Deadman) GenerateFlux(lang fluxlang.FluxLanguageService) (string, error) {
 	f, err := c.GenerateFluxAST(lang)
@@ -46,6 +71,9 @@ func (c Deadman) GenerateFlux(lang fluxlang.FluxLanguageService) (string, error)
 // are any errors in the flux that the user provided the function will return
 // an error for each error found when the script is parsed.
 func (c Deadman) GenerateFluxAST(lang fluxlang.FluxLanguageService) (*ast.File, error) {
+	if err := c.validateDurations(); err != nil {
+		return nil, err
+	}
 	p, err := query.Parse(lang, c.Query.Text)
 	if p == nil {
 		return nil, err
