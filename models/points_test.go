@@ -1813,6 +1813,12 @@ func TestParsePointsWithPrecision(t *testing.T) {
 			exp:       "cpu,host=serverA,region=us-east value=1.0 946730096789012000",
 		},
 		{
+			name:      "v1 microsecond",
+			line:      `cpu,host=serverA,region=us-east value=1.0 946730096789012`,
+			precision: "u",
+			exp:       "cpu,host=serverA,region=us-east value=1.0 946730096789012000",
+		},
+		{
 			name:      "millisecond",
 			line:      `cpu,host=serverA,region=us-east value=1.0 946730096789`,
 			precision: "ms",
@@ -1823,6 +1829,18 @@ func TestParsePointsWithPrecision(t *testing.T) {
 			line:      `cpu,host=serverA,region=us-east value=1.0 946730096`,
 			precision: "s",
 			exp:       "cpu,host=serverA,region=us-east value=1.0 946730096000000000",
+		},
+		{
+			name:      "minute",
+			line:      `cpu,host=serverA,region=us-east value=1.0 15778367`,
+			precision: "m",
+			exp:       "cpu,host=serverA,region=us-east value=1.0 946702020000000000",
+		},
+		{
+			name:      "hour",
+			line:      `cpu,host=serverA,region=us-east value=1.0 262973`,
+			precision: "h",
+			exp:       "cpu,host=serverA,region=us-east value=1.0 946702800000000000",
 		},
 	}
 	for _, test := range tests {
