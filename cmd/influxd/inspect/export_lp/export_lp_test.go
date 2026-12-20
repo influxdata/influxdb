@@ -181,6 +181,9 @@ func Test_exportWAL(t *testing.T) {
 	if err := exportWAL("file-that-does-not-exist.wal", newFilters(), &out, log, func() {}); err != nil {
 		t.Fatal(err)
 	}
+	if err := exportWAL("invalid\x00path.wal", newFilters(), &out, log, func() {}); err == nil {
+		t.Fatal("expected an error opening an invalid WAL path")
+	}
 }
 
 func Test_exportTSM(t *testing.T) {
