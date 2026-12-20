@@ -43,6 +43,17 @@ use tokio_util::sync::CancellationToken;
 
 static EMPTY_PATHS: OnceLock<Vec<&'static str>> = OnceLock::new();
 
+#[tokio::test]
+async fn setup_tls_reports_missing_certificate_path() {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let cert = dir.join("cert.pem");
+    let key = dir.join("key.pem");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+
+    let err = super::setup_tls(listener, &key, &cert).unwrap_err();
+    assert!(err.to_string().contains(&cert.display().to_string()));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn write_and_query() {
     let start_time = 0;
