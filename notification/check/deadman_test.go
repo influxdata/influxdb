@@ -18,6 +18,7 @@ func TestDeadman_GenerateFlux(t *testing.T) {
 	}
 	type wants struct {
 		script string
+		err    bool
 	}
 
 	tests := []struct {
@@ -190,11 +191,33 @@ data
 `,
 			},
 		},
+		{
+			name: "missing time since",
+			args: args{
+				deadman: check.Deadman{
+					Base: check.Base{
+						ID:    10,
+						Name:  "moo",
+						Every: mustDuration("1h"),
+						Query: influxdb.DashboardQuery{
+							Text: `from(bucket: "foo") |> range(start: -1d)`,
+						},
+					},
+				},
+			},
+			wants: wants{
+				err: true,
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s, err := tt.args.deadman.GenerateFlux(fluxlang.DefaultService)
+			if tt.wants.err {
+				require.Error(t, err)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, itesting.FormatFluxString(t, tt.wants.script), s)
 		})

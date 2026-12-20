@@ -8,6 +8,7 @@ import (
 	"github.com/influxdata/flux/ast"
 	"github.com/influxdata/flux/ast/astutil"
 	"github.com/influxdata/influxdb/v2"
+	"github.com/influxdata/influxdb/v2/kit/platform/errors"
 	"github.com/influxdata/influxdb/v2/notification"
 	"github.com/influxdata/influxdb/v2/notification/flux"
 	"github.com/influxdata/influxdb/v2/query"
@@ -46,6 +47,12 @@ func (c Deadman) GenerateFlux(lang fluxlang.FluxLanguageService) (string, error)
 // are any errors in the flux that the user provided the function will return
 // an error for each error found when the script is parsed.
 func (c Deadman) GenerateFluxAST(lang fluxlang.FluxLanguageService) (*ast.File, error) {
+	if c.TimeSince == nil {
+		return nil, &errors.Error{
+			Code: errors.EInvalid,
+			Msg:  "Deadman Check TimeSince must exist",
+		}
+	}
 	p, err := query.Parse(lang, c.Query.Text)
 	if p == nil {
 		return nil, err
