@@ -199,7 +199,8 @@ func (s *Service) findTelegrafConfigs(ctx context.Context, tx kv.Tx, filter infl
 			return nil, 0, err
 		}
 
-		return tcs, len(tcs), kv.WalkCursor(ctx, cursor, visit)
+		err = kv.WalkCursor(ctx, cursor, visit)
+		return tcs, len(tcs), err
 	}
 
 	orgID, err := filter.OrgID.Encode()
@@ -207,7 +208,8 @@ func (s *Service) findTelegrafConfigs(ctx context.Context, tx kv.Tx, filter infl
 		return nil, 0, err
 	}
 
-	return tcs, len(tcs), s.byOrganisationIndex.Walk(ctx, tx, orgID, visit)
+	err = s.byOrganisationIndex.Walk(ctx, tx, orgID, visit)
+	return tcs, len(tcs), err
 }
 
 // PutTelegrafConfig put a telegraf config to storage.

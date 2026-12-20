@@ -529,13 +529,14 @@ func FindTelegrafConfigs(
 			defer done()
 			ctx := context.Background()
 
-			tcs, _, err := s.FindTelegrafConfigs(ctx, tt.args.filter, tt.args.opts...)
+			tcs, count, err := s.FindTelegrafConfigs(ctx, tt.args.filter, tt.args.opts...)
 			if err != nil && tt.wants.err == nil {
 				t.Fatalf("expected errors to be nil got '%v'", err)
 			}
 
 			require.Equal(t, tt.wants.err, err)
 			assert.Equal(t, tt.wants.telegrafConfigs, tcs)
+			assert.Equal(t, len(tt.wants.telegrafConfigs), count)
 		})
 	}
 }
