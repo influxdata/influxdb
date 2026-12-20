@@ -2,6 +2,7 @@ package tenant_test
 
 import (
 	"context"
+	nethttp "net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -59,4 +60,19 @@ func initHttpOrgService(f itesting.OrganizationFields, t *testing.T) (influxdb.O
 
 func TestHTTPOrgService(t *testing.T) {
 	itesting.OrganizationService(initHttpOrgService, true, t)
+}
+
+func TestHTTPOrgHandlerGetOrgsInvalidFilterID(t *testing.T) {
+	for _, query := range []string{"orgID=invalid", "userID=invalid"} {
+		handler := tenant.NewHTTPOrgHandler(zaptest.NewLogger(t), mock.NewOrganizationService(), nil, nil)
+		r := chi.NewRouter()
+		r.Mount(handler.Prefix(), handler)
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v2/orgs?"+query, nil))
+
+		if w.Code != nethttp.StatusBadRequest {
+			t.Fatalf("%s: expected status %d, got %d", query, nethttp.StatusBadRequest, w.Code)
+		}
+	}
 }
