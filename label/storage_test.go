@@ -330,23 +330,13 @@ func TestCreateLabel_IDGenerationFailure(t *testing.T) {
 	s, err := label.NewStore(kvStore)
 	require.NoError(t, err)
 
-	// Create a label so that its ID is already taken.
-	require.NoError(t, s.Update(ctx, func(tx kv.Tx) error {
-		var err error
-		mock.SetIDForFunc(&s.IDGenerator, 1, func() {
-			err = s.CreateLabel(ctx, tx, &influxdb.Label{Name: "existing", OrgID: 1})
+	create := func(name string) error {
+		return s.Update(ctx, func(tx kv.Tx) error {
+			return s.CreateLabel(ctx, tx, &influxdb.Label{Name: name, OrgID: 1})
 		})
-		return err
-	}))
-
-	// An ID generator that always returns the taken ID exhausts its attempts,
-	// and the failure must be reported to the caller.
-	var createErr error
-	require.NoError(t, s.Update(ctx, func(tx kv.Tx) error {
-		mock.SetIDForFunc(&s.IDGenerator, 1, func() {
-			createErr = s.CreateLabel(ctx, tx, &influxdb.Label{Name: "new", OrgID: 1})
-		})
-		return nil
-	}))
-	require.ErrorIs(t, createErr, label.ErrFailureGeneratingID)
+	}
+	mock.SetIDForFunc(&s.IDGenerator, 1, func() {
+		require.NoError(t, create("existing"))
+		require.ErrorIs(t, create("new"), label.ErrFailureGeneratingID)
+	})
 }
