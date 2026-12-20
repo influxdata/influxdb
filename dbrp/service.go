@@ -186,8 +186,6 @@ func (s *Service) isDBRPUnique(ctx context.Context, tx kv.Tx, m influxdb.DBRPMap
 		}
 
 		if dbrp.ID == m.ID {
-			// Corner case.
-			// This is the very same DBRP, just skip it!
 			return true, nil
 		}
 
@@ -426,10 +424,6 @@ func (s *Service) Create(ctx context.Context, dbrp *influxdb.DBRPMapping) error 
 		return err
 	}
 
-	// If a dbrp with this particular ID already exists an error is returned.
-	if d, err := s.FindByID(ctx, dbrp.OrganizationID, dbrp.ID); err == nil && !d.Virtual {
-		return ErrDBRPAlreadyExists("dbrp already exist for this particular ID. If you are trying an update use the right function .Update")
-	}
 	encodedID, err := dbrp.ID.Encode()
 	if err != nil {
 		return ErrInvalidDBRPID(dbrp.ID.String(), err)
@@ -444,7 +438,11 @@ func (s *Service) Create(ctx context.Context, dbrp *influxdb.DBRPMapping) error 
 			return ErrInternalService(err)
 		}
 
-		// If a dbrp with this orgID, db, and rp exists an error is returned.
+		if _, err := bucket.Get(encodedID); err == nil {
+			return ErrDBRPAlreadyExists("dbrp already exist for this particular ID. If you are trying an update use the right function .Update")
+		} else if !kv.IsNotFound(err) {
+			return ErrInternalService(err)
+		}
 		if err := s.isDBRPUnique(ctx, tx, *dbrp); err != nil {
 			return err
 		}
@@ -515,7 +513,6 @@ func (s *Service) Update(ctx context.Context, dbrp *influxdb.DBRPMapping) error 
 		if err != nil {
 			return ErrInternalService(err)
 		}
-		// If a dbrp with this orgID, db, and rp exists an error is returned.
 		if err := s.isDBRPUnique(ctx, tx, *dbrp); err != nil {
 			return err
 		}
