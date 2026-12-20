@@ -14,9 +14,24 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/influxdata/influxdb/v2/models"
 	"github.com/influxdata/influxql"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
+
+func TestShardWriteMetrics(t *testing.T) {
+	metrics := newShardMetrics(EngineTags{Path: t.Name()})
+	defer metrics.remove()
+
+	metrics.writes.Observe(3)
+	metrics.writes.Observe(5)
+	metrics.writesErr.Observe(5)
+
+	require.Equal(t, 2.0, testutil.ToFloat64(globalShardMetrics.writes.With(metrics.labels)))
+	require.Equal(t, 8.0, testutil.ToFloat64(globalShardMetrics.writesSum.With(metrics.labels)))
+	require.Equal(t, 1.0, testutil.ToFloat64(globalShardMetrics.writesErr.With(metrics.labels)))
+	require.Equal(t, 5.0, testutil.ToFloat64(globalShardMetrics.writesErrSum.With(metrics.labels)))
+}
 
 func TestShard_ErrorPrinting(t *testing.T) {
 
