@@ -332,6 +332,7 @@ func exportWAL(walFile string, filters *exportFilters, out io.Writer, log *zap.L
 			log.Warn("skipping missing WAL file", zap.String("file_path", walFile))
 			return nil
 		}
+		return err
 	}
 	defer f.Close()
 
