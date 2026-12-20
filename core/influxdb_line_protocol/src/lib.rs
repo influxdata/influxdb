@@ -1193,10 +1193,10 @@ fn map_fail<'a, R1, R2>(
 // copy / pasted from influxdb2_client to avoid a dependency on that crate
 
 /// Characters to escape when writing measurement names
-const MEASUREMENT_DELIMITERS: &[char] = &[',', ' '];
+const MEASUREMENT_DELIMITERS: &[char] = &[',', ' ', '\\'];
 
 /// Characters to escape when writing tag keys
-const TAG_KEY_DELIMITERS: &[char] = &[',', '=', ' '];
+const TAG_KEY_DELIMITERS: &[char] = &[',', '=', ' ', '\\'];
 
 /// Characters to escape when writing tag values
 const TAG_VALUE_DELIMITERS: &[char] = TAG_KEY_DELIMITERS;
@@ -1205,7 +1205,7 @@ const TAG_VALUE_DELIMITERS: &[char] = TAG_KEY_DELIMITERS;
 const FIELD_KEY_DELIMITERS: &[char] = TAG_KEY_DELIMITERS;
 
 /// Characters to escape when writing string values in fields
-const FIELD_VALUE_STRING_DELIMITERS: &[char] = &['"']; // " Close quotes for buggy editor
+const FIELD_VALUE_STRING_DELIMITERS: &[char] = &['"', '\\']; // " Close quotes for buggy editor
 
 /// Writes a `&str` value to `f`, escaping all characters in
 /// `escaping_specificiation`.
@@ -2734,7 +2734,6 @@ her"#,
     }
 
     #[test]
-    #[ignore = "https://github.com/influxdata/influxdb_iox/issues/13372"]
     fn test_many_canonical_escape() {
         let input = r#"bananas,tag1=\\\\\\0 test=42i"#;
         let want_tag_value = r#"\\\0"#;
