@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/influxdata/influxdb/v2"
+	"github.com/influxdata/influxdb/v2/kit/platform/errors"
 	"github.com/influxdata/influxdb/v2/notification"
 	"github.com/influxdata/influxdb/v2/notification/check"
 	"github.com/influxdata/influxdb/v2/query/fluxlang"
@@ -17,8 +18,8 @@ func TestDeadman_GenerateFlux(t *testing.T) {
 		deadman check.Deadman
 	}
 	type wants struct {
-		script string
-		err    bool
+		script  string
+		errCode string
 	}
 
 	tests := []struct {
@@ -206,7 +207,7 @@ data
 				},
 			},
 			wants: wants{
-				err: true,
+				errCode: errors.EInvalid,
 			},
 		},
 	}
@@ -214,8 +215,8 @@ data
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s, err := tt.args.deadman.GenerateFlux(fluxlang.DefaultService)
-			if tt.wants.err {
-				require.Error(t, err)
+			if tt.wants.errCode != "" {
+				require.Equal(t, tt.wants.errCode, errors.ErrorCode(err))
 				return
 			}
 			require.NoError(t, err)
