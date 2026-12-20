@@ -439,6 +439,24 @@ func TestDelete(t *testing.T) {
 			},
 		},
 		{
+			name: "unsupported delete by inequality",
+			args: args{
+				body: []byte(`{
+					"start":"2009-01-01T23:00:00Z",
+					"stop":"2019-11-10T01:00:00Z",
+					"predicate": "_measurement!=m1"
+				}`),
+				authorizer: &influxdb.Authorization{UserID: user1ID},
+			},
+			wants: wants{
+				statusCode: http.StatusBadRequest,
+				body: `{
+					"code": "invalid",
+					"message": "invalid request; delete predicate only supports equality operators and conjunctions"
+				  }`,
+			},
+		},
+		{
 			name: "complex delete",
 			args: args{
 				queryParams: map[string][]string{
