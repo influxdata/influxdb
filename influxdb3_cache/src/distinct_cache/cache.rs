@@ -307,7 +307,7 @@ impl Node {
             *last_seen > time_ns
                 || node
                     .as_mut()
-                    .is_some_and(|node| node.remove_before(time_ns))
+                    .is_some_and(|node| !node.remove_before(time_ns))
         });
         self.0.is_empty()
     }

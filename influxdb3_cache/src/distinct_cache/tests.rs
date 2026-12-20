@@ -320,6 +320,13 @@ async fn cache_pruning() {
         ],
         &[records]
     );
+
+    time_provider.set(Time::from_timestamp_nanos(1_000));
+    cache.prune();
+    assert!(
+        cache.data.0.is_empty(),
+        "expired entries should be removed from the cache tree, not just filtered from results"
+    );
 }
 
 #[tokio::test]
