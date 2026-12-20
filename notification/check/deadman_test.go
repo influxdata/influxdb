@@ -18,8 +18,7 @@ func TestDeadman_GenerateFlux(t *testing.T) {
 		deadman check.Deadman
 	}
 	type wants struct {
-		script  string
-		errCode string
+		script string
 	}
 
 	tests := []struct {
@@ -192,36 +191,38 @@ data
 `,
 			},
 		},
-		{
-			name: "missing time since",
-			args: args{
-				deadman: check.Deadman{
-					Base: check.Base{
-						ID:    10,
-						Name:  "moo",
-						Every: mustDuration("1h"),
-						Query: influxdb.DashboardQuery{
-							Text: `from(bucket: "foo") |> range(start: -1d)`,
-						},
-					},
-				},
-			},
-			wants: wants{
-				errCode: errors.EInvalid,
-			},
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s, err := tt.args.deadman.GenerateFlux(fluxlang.DefaultService)
-			if tt.wants.errCode != "" {
-				require.Equal(t, tt.wants.errCode, errors.ErrorCode(err))
-				return
-			}
 			require.NoError(t, err)
 			assert.Equal(t, itesting.FormatFluxString(t, tt.wants.script), s)
 		})
 	}
 
+}
+
+func TestDeadman_MissingDurations(t *testing.T) {
+	for _, tt := range []struct {
+		field     string
+		timeSince *notification.Duration
+		staleTime *notification.Duration
+	}{
+		{field: "TimeSince", staleTime: mustDuration("10m")},
+		{field: "StaleTime", timeSince: mustDuration("1m")},
+	} {
+		t.Run(tt.field, func(t *testing.T) {
+			d := check.Deadman{Base: goodBase, TimeSince: tt.timeSince, StaleTime: tt.staleTime}
+			d.Query.Text = `from(bucket: "foo") |> range(start: -1d)`
+
+			err := d.Valid(fluxlang.DefaultService)
+			require.Equal(t, errors.EInvalid, errors.ErrorCode(err))
+			require.Contains(t, errors.ErrorMessage(err), tt.field)
+
+			_, err = d.GenerateFlux(fluxlang.DefaultService)
+			require.Equal(t, errors.EInvalid, errors.ErrorCode(err))
+			require.Contains(t, errors.ErrorMessage(err), tt.field)
+		})
+	}
 }
