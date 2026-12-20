@@ -201,13 +201,20 @@ func decodeDeleteRequest(ctx context.Context, r *http.Request, orgSvc influxdb.O
 		var walkError error
 		influxql.WalkFunc(expr, func(e influxql.Node) {
 			if v, ok := e.(*influxql.BinaryExpr); ok {
-				if vv, ok := v.LHS.(*influxql.VarRef); ok && v.Op == influxql.EQ {
-					if vv.Val == "_field" {
+				switch v.Op {
+				case influxql.EQ:
+					if vv, ok := v.LHS.(*influxql.VarRef); ok && vv.Val == "_field" {
 						walkError = &errors.Error{
 							Code: errors.ENotImplemented,
 							Msg:  "",
 							Err:  fmt.Errorf("delete by field is not supported"),
 						}
+					}
+				case influxql.AND:
+				default:
+					walkError = &errors.Error{
+						Code: errors.EInvalid,
+						Msg:  "invalid request; delete predicate only supports equality operators and conjunctions",
 					}
 				}
 			}
