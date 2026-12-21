@@ -570,9 +570,9 @@ func TestPolicy_Dialer(t *testing.T) {
 		require.ErrorIs(t, err, netpolicy.ErrUDPDenied)
 		require.EqualError(t, err, `dial udp: UDP is refused: udp-policy is deny: network "udp"`)
 		require.Nil(t, c)
-		c, err = d.DialTLS("udp", "127.0.0.1:9", &tls.Config{})
+		tc, err := d.DialTLS("udp", "127.0.0.1:9", &tls.Config{})
 		require.ErrorIs(t, err, netpolicy.ErrUDPDenied)
-		require.Nil(t, c)
+		require.Nil(t, tc)
 
 		skipWithoutLoopback(t, "127.0.0.1")
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -618,9 +618,9 @@ func TestPolicy_Dialer(t *testing.T) {
 		c, err := d.Dial("tcp", "[::1]:9")
 		require.ErrorIs(t, err, errBase)
 		require.Nil(t, c)
-		c, err = d.DialTLS("tcp", "[::1]:9", &tls.Config{})
+		tc, err := d.DialTLS("tcp", "[::1]:9", &tls.Config{})
 		require.ErrorIs(t, err, errBase)
-		require.Nil(t, c)
+		require.Nil(t, tc)
 		require.Equal(t, []string{"tcp6 [::1]:9", "tcp6 [::1]:9"}, got)
 
 		// An address of the excluded family never reaches it.
@@ -649,7 +649,12 @@ func TestPolicy_DialTLS(t *testing.T) {
 		} {
 			t.Run(tc.p.IPFamily().String(), func(t *testing.T) {
 				d := tc.p.Dialer(nil)
-				c, err := d.DialTLS("tcp", net.JoinHostPort(tc.allowed, p), config)
+				tlsConn, err := d.DialTLS("tcp", net.JoinHostPort(tc.allowed, p), config)
+				require.NoError(t, err)
+				require.True(t, tlsConn.ConnectionState().HandshakeComplete)
+				requireRemoteHost(t, tlsConn, tc.allowed)
+
+				c, err := d.DialTLSContext(context.Background(), "tcp", net.JoinHostPort(tc.allowed, p), config)
 				require.NoError(t, err)
 				tlsConn, ok := c.(*tls.Conn)
 				require.True(t, ok, "%T isn't a *tls.Conn", c)
@@ -769,10 +774,34 @@ func TestPolicy_UDP(t *testing.T) {
 		require.ErrorIs(t, err, netpolicy.ErrIPFamilyNotAllowed)
 		require.EqualError(t, err, `listen udp6: IP family not allowed: network "udp6" under ip-family ipv4`)
 		require.Nil(t, c)
+		c, err = ipv4.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+		require.ErrorIs(t, err, netpolicy.ErrIPFamilyNotAllowed)
+		require.EqualError(t, err, `listen udp6 [::1]:0: IP family not allowed: network "udp6" under ip-family ipv4`)
+		require.Nil(t, c)
 		c, err = ipv4.DialUDP("udp6", nil, v6)
 		require.ErrorIs(t, err, netpolicy.ErrIPFamilyNotAllowed)
-		require.EqualError(t, err, `dial udp6: IP family not allowed: network "udp6" under ip-family ipv4`)
+		require.EqualError(t, err, `dial udp6 [::1]:9: IP family not allowed: network "udp6" under ip-family ipv4`)
 		require.Nil(t, c)
+	})
+
+	// A refused network gets an OpError with the same addresses as net's.
+	t.Run("refusal errors match net", func(t *testing.T) {
+		laddr := &net.UDPAddr{IP: net.IPv6loopback}
+		raddr := &net.UDPAddr{IP: net.IPv6loopback, Port: 9}
+		for _, a := range []*net.UDPAddr{nil, laddr} {
+			c, gotErr := ipv4.ListenUDP("TCP", a)
+			require.Nil(t, c)
+			c, wantErr := net.ListenUDP("TCP", a)
+			require.Nil(t, c)
+			require.Equal(t, wantErr, gotErr, a)
+		}
+		for _, addrs := range [][2]*net.UDPAddr{{nil, nil}, {nil, raddr}, {laddr, raddr}} {
+			c, gotErr := ipv4.DialUDP("TCP", addrs[0], addrs[1])
+			require.Nil(t, c)
+			c, wantErr := net.DialUDP("TCP", addrs[0], addrs[1])
+			require.Nil(t, c)
+			require.Equal(t, wantErr, gotErr, addrs)
+		}
 	})
 
 	// Go sets IPV6_V6ONLY on every "udp6" socket, so the kernel refuses IPv4.

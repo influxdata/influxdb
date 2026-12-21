@@ -267,7 +267,7 @@ func (p *Policy) ResolveUDPAddr(network, address string) (*net.UDPAddr, error) {
 func (p *Policy) ListenUDP(network string, laddr *net.UDPAddr) (*net.UDPConn, error) {
 	n, err := p.Network(network)
 	if err != nil {
-		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
+		return nil, &net.OpError{Op: "listen", Net: network, Addr: opAddr(laddr), Err: err}
 	}
 	return net.ListenUDP(n, laddr)
 }
@@ -276,9 +276,18 @@ func (p *Policy) ListenUDP(network string, laddr *net.UDPAddr) (*net.UDPConn, er
 func (p *Policy) DialUDP(network string, laddr, raddr *net.UDPAddr) (*net.UDPConn, error) {
 	n, err := p.Network(network)
 	if err != nil {
-		return nil, &net.OpError{Op: "dial", Net: network, Err: err}
+		return nil, &net.OpError{Op: "dial", Net: network, Source: opAddr(laddr), Addr: opAddr(raddr), Err: err}
 	}
 	return net.DialUDP(n, laddr, raddr)
+}
+
+// opAddr returns a as a net.Addr for a net.OpError, keeping a nil *UDPAddr
+// out of the interface, as the net package does.
+func opAddr(a *net.UDPAddr) net.Addr {
+	if a == nil {
+		return nil
+	}
+	return a
 }
 
 // Dialer dials under a Policy. Every method passes the network through
@@ -290,7 +299,7 @@ type Dialer struct {
 }
 
 // Dialer returns a Dialer with base's settings, or a zero net.Dialer's when
-// base is nil.
+// base is nil. It copies base, so later changes to base don't affect it.
 func (p *Policy) Dialer(base *net.Dialer) *Dialer {
 	d := &Dialer{p: p}
 	if base != nil {
@@ -313,10 +322,13 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	return d.d.DialContext(ctx, n, address)
 }
 
-// DialTLS is tls.DialWithDialer under the Dialer's Policy. The returned
-// net.Conn is a *tls.Conn.
-func (d *Dialer) DialTLS(network, address string, config *tls.Config) (net.Conn, error) {
-	return d.DialTLSContext(context.Background(), network, address, config)
+// DialTLS is tls.DialWithDialer under the Dialer's Policy.
+func (d *Dialer) DialTLS(network, address string, config *tls.Config) (*tls.Conn, error) {
+	n, err := d.p.Network(network)
+	if err != nil {
+		return nil, &net.OpError{Op: "dial", Net: network, Err: err}
+	}
+	return tls.DialWithDialer(&d.d, n, address, config)
 }
 
 // DialTLSContext is tls.Dialer.DialContext under the Dialer's Policy. As
