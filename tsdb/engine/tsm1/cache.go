@@ -136,6 +136,22 @@ func (e *entry) size() int {
 	return sz
 }
 
+// timeRange returns the minimum and maximum timestamps of the entry's values.
+// Values are not necessarily sorted, so every one is examined.
+// Returns (math.MaxInt64, math.MinInt64) if the entry has no values.
+func (e *entry) timeRange() (minTime, maxTime int64) {
+	minTime, maxTime = math.MaxInt64, math.MinInt64
+
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, v := range e.values {
+		t := v.UnixNano()
+		minTime = min(minTime, t)
+		maxTime = max(maxTime, t)
+	}
+	return minTime, maxTime
+}
+
 // InfluxQLType returns for the entry the data type of its values.
 func (e *entry) InfluxQLType() (influxql.DataType, error) {
 	e.mu.RLock()
@@ -516,6 +532,33 @@ func (c *Cache) Split(n int) []*Cache {
 		}
 	}
 	return caches
+}
+
+// TimeRange returns the minimum and maximum timestamps of all points in the
+// cache, including any snapshot that is still being written to TSM files.
+// Returns (math.MaxInt64, math.MinInt64) if the cache has no points.
+//
+// Every cached value is examined, so this is expensive on a large cache and is
+// intended for infrequent use. Points written while it runs may be missed.
+func (c *Cache) TimeRange() (minTime, maxTime int64) {
+	c.mu.RLock()
+	stores := []storer{c.store}
+	if c.snapshot != nil {
+		stores = append(stores, c.snapshot.store)
+	}
+	c.mu.RUnlock()
+
+	minTime, maxTime = math.MaxInt64, math.MinInt64
+	for _, store := range stores {
+		// applySerial cannot return an error in this invocation.
+		_ = store.applySerial(func(_ []byte, e *entry) error {
+			entryMin, entryMax := e.timeRange()
+			minTime = min(minTime, entryMin)
+			maxTime = max(maxTime, entryMax)
+			return nil
+		})
+	}
+	return minTime, maxTime
 }
 
 // Type returns the series type for a key.
