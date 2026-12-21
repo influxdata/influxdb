@@ -150,7 +150,7 @@ type Options struct {
 	// IPFamily is which IP family TCP and UDP sockets use.
 	IPFamily IPFamily
 
-	// UDP is what UDP is allowed.
+	// UDP determines whether UDP is allowed.
 	UDP UDPPolicy
 }
 

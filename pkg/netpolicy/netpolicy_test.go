@@ -570,9 +570,9 @@ func TestPolicy_Dialer(t *testing.T) {
 		require.ErrorIs(t, err, netpolicy.ErrUDPDenied)
 		require.EqualError(t, err, `dial udp: UDP is refused: udp-policy is deny: network "udp"`)
 		require.Nil(t, c)
-		tc, err := d.DialTLS("udp", "127.0.0.1:9", &tls.Config{})
+		tlsConn, err := d.DialTLS("udp", "127.0.0.1:9", &tls.Config{})
 		require.ErrorIs(t, err, netpolicy.ErrUDPDenied)
-		require.Nil(t, tc)
+		require.Nil(t, tlsConn)
 
 		skipWithoutLoopback(t, "127.0.0.1")
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -618,9 +618,9 @@ func TestPolicy_Dialer(t *testing.T) {
 		c, err := d.Dial("tcp", "[::1]:9")
 		require.ErrorIs(t, err, errBase)
 		require.Nil(t, c)
-		tc, err := d.DialTLS("tcp", "[::1]:9", &tls.Config{})
+		tlsConn, err := d.DialTLS("tcp", "[::1]:9", &tls.Config{})
 		require.ErrorIs(t, err, errBase)
-		require.Nil(t, tc)
+		require.Nil(t, tlsConn)
 		require.Equal(t, []string{"tcp6 [::1]:9", "tcp6 [::1]:9"}, got)
 
 		// An address of the excluded family never reaches it.
