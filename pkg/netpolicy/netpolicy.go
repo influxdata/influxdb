@@ -1,6 +1,10 @@
 // Package netpolicy holds the network rules influxd's listeners and dialers
 // follow: which IP family they use, and whether UDP is allowed.
 //
+// The IP family is enforced through the network: "tcp" becomes "tcp4" or
+// "tcp6", and so on. The socket's family then decides what it can reach, so
+// addresses are left to the net package, which handles them as it always does.
+//
 // A nil *Policy means "no restrictions", so tests and tools can pass nil.
 package netpolicy
 
@@ -9,14 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"strings"
 	"syscall"
 )
 
 var (
-	// ErrIPFamilyNotAllowed means a network or address of an IP family that
-	// ip-family excludes was used.
+	// ErrIPFamilyNotAllowed means a network of an IP family that ip-family
+	// excludes was used.
 	ErrIPFamilyNotAllowed = errors.New("IP family not allowed")
 
 	// ErrUDPDenied means a UDP socket was requested while udp-policy refuses UDP.
@@ -189,6 +192,12 @@ func isUnix(network string) bool {
 	return network == "unix" || network == "unixgram" || network == "unixpacket"
 }
 
+// isRawIP reports whether network is a raw IP network ("ip4:icmp", "ip6", ...).
+func isRawIP(network string) bool {
+	name, _, _ := strings.Cut(network, ":")
+	return name == "ip" || name == "ip4" || name == "ip6"
+}
+
 // checkUDP returns ErrUDPDenied if network is a UDP network and p refuses UDP.
 // A UDPPolicy value it doesn't know is treated as deny, so it fails closed.
 func (p *Policy) checkUDP(network string) error {
@@ -206,8 +215,10 @@ func (p *Policy) checkUDP(network string) error {
 // IPV6_V6ONLY set, so the kernel refuses IPv4 and IPv4-mapped peers; "tcp4"
 // and "udp4" sockets are AF_INET and never see IPv6. A host name resolves
 // only to addresses of the network's family. Unix sockets, including
-// unixgram, are never affected. An unknown IPFamily value refuses every IP
-// network, so it fails closed.
+// unixgram, are never affected. Under a restriction, raw IP networks are
+// refused, and a network the net package doesn't know returns
+// net.UnknownNetworkError, as net would. An unknown IPFamily value refuses
+// every IP network, so it fails closed.
 func (p *Policy) Network(network string) (string, error) {
 	if err := p.checkUDP(network); err != nil {
 		return "", err
@@ -216,55 +227,24 @@ func (p *Policy) Network(network string) (string, error) {
 	if fam == IPAny || isUnix(network) {
 		return network, nil
 	}
-	switch network {
-	case "tcp", "tcp4", "tcp6", "udp", "udp4", "udp6":
+	switch {
+	case network == "tcp", network == "tcp4", network == "tcp6", isUDP(network):
 		proto, suffix := network[:3], network[3:]
 		if want := fam.suffix(); want != "" && (suffix == "" || suffix == want) {
 			return proto + want, nil
 		}
+		return "", fmt.Errorf("%w: network %q under ip-family %s", ErrIPFamilyNotAllowed, network, fam)
+	case isRawIP(network):
+		return "", fmt.Errorf("%w: raw IP network %q under ip-family %s", ErrIPFamilyNotAllowed, network, fam)
 	}
-	return "", fmt.Errorf("%w: network %q under ip-family %s", ErrIPFamilyNotAllowed, network, fam)
-}
-
-// CheckAddress returns an error if address, a "host:port", has an IP literal
-// host of a family p doesn't allow. IPv4-mapped IPv6 literals
-// ("::ffff:a.b.c.d") count as IPv4. Host names, an empty host and an empty
-// address are allowed; the network decides which addresses they resolve to.
-// Under an IP family restriction it also returns the error for any other
-// address that isn't a "host:port"; under IPAny it doesn't parse address at
-// all. Config validation uses it to report a bad bind address before anything
-// listens.
-func (p *Policy) CheckAddress(address string) error {
-	// The net package treats "" as an empty host and port, though Go doesn't
-	// document it.
-	if p.IPFamily() == IPAny || address == "" {
-		return nil
-	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
-	}
-	if host == "" {
-		return nil
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return nil // a host name
-	}
-	return p.checkIP(addr)
+	return "", net.UnknownNetworkError(network)
 }
 
 // Listen is net.Listen under p.
 func (p *Policy) Listen(network, address string) (net.Listener, error) {
 	n, err := p.Network(network)
 	if err != nil {
-		return nil, err
-	}
-	// A unix socket address is a path, not a host:port.
-	if !isUnix(n) {
-		if err := p.CheckAddress(address); err != nil {
-			return nil, err
-		}
+		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
 	}
 	return net.Listen(n, address)
 }
@@ -280,9 +260,6 @@ func (p *Policy) ResolveUDPAddr(network, address string) (*net.UDPAddr, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := p.CheckAddress(address); err != nil {
-		return nil, err
-	}
 	return net.ResolveUDPAddr(n, address)
 }
 
@@ -290,10 +267,7 @@ func (p *Policy) ResolveUDPAddr(network, address string) (*net.UDPAddr, error) {
 func (p *Policy) ListenUDP(network string, laddr *net.UDPAddr) (*net.UDPConn, error) {
 	n, err := p.Network(network)
 	if err != nil {
-		return nil, err
-	}
-	if err := p.checkUDPAddr(laddr); err != nil {
-		return nil, err
+		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
 	}
 	return net.ListenUDP(n, laddr)
 }
@@ -302,38 +276,37 @@ func (p *Policy) ListenUDP(network string, laddr *net.UDPAddr) (*net.UDPConn, er
 func (p *Policy) DialUDP(network string, laddr, raddr *net.UDPAddr) (*net.UDPConn, error) {
 	n, err := p.Network(network)
 	if err != nil {
-		return nil, err
-	}
-	if err := p.checkUDPAddr(laddr); err != nil {
-		return nil, err
-	}
-	if err := p.checkUDPAddr(raddr); err != nil {
-		return nil, err
+		return nil, &net.OpError{Op: "dial", Net: network, Err: err}
 	}
 	return net.DialUDP(n, laddr, raddr)
 }
 
-// Dialer returns a copy of base, or of a zero Dialer when base is nil, that
-// refuses connections p doesn't allow: UDP when the UDP policy is deny, and
-// addresses of an IP family p excludes. The checks run just before
-// connecting, on the resolved address, so they cover host names too. Unix
-// sockets are not checked. Any Control or ControlContext already on base
-// still runs after the checks. Callers should also pass the network through
-// Network, which picks the family before resolving and reports a refused
-// network early.
-func (p *Policy) Dialer(base *net.Dialer) *net.Dialer {
-	d := new(net.Dialer)
+// Dialer dials under a Policy. Dial and DialContext pass the network through
+// Policy.Network, so a "tcp" dial uses only the allowed IP family.
+type Dialer struct {
+	p *Policy
+	d net.Dialer
+}
+
+// Dialer returns a Dialer with base's settings, or a zero net.Dialer's when
+// base is nil. Any Control or ControlContext on base still runs, after p's
+// check of the socket.
+func (p *Policy) Dialer(base *net.Dialer) *Dialer {
+	d := &Dialer{p: p}
 	if base != nil {
-		*d = *base
+		d.d = *base
 	}
 	if p.IPFamily() == IPAny && p.UDP() == UDPAllow {
 		return d
 	}
 
-	prevCtx, prev := d.ControlContext, d.Control
-	d.Control = nil
-	d.ControlContext = func(ctx context.Context, network, address string, c syscall.RawConn) error {
-		if err := p.checkDial(network, address); err != nil {
+	prevCtx, prev := d.d.ControlContext, d.d.Control
+	d.d.Control = nil
+	d.d.ControlContext = func(ctx context.Context, network, address string, c syscall.RawConn) error {
+		// Go passes the socket's family-specific network ("tcp4", "udp6",
+		// ...), so a socket p refuses is caught even when the network given
+		// to a NetDialer wasn't passed through Network.
+		if _, err := p.Network(network); err != nil {
 			return err
 		}
 		switch {
@@ -347,43 +320,26 @@ func (p *Policy) Dialer(base *net.Dialer) *net.Dialer {
 	return d
 }
 
-// checkDial is the Dialer's check of a socket about to connect. Go passes the
-// socket's family-specific network ("tcp4", "udp6", ...) and the resolved
-// address, whose host is empty when dialing the local system (":8086").
-func (p *Policy) checkDial(network, address string) error {
-	if isUnix(network) {
-		return nil
-	}
-	if _, err := p.Network(network); err != nil {
-		return err
-	}
-	return p.CheckAddress(address)
+// Dial is net.Dialer.Dial under the Dialer's Policy.
+func (d *Dialer) Dial(network, address string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, address)
 }
 
-// checkUDPAddr is checkIP for a UDP address, which may be nil.
-func (p *Policy) checkUDPAddr(a *net.UDPAddr) error {
-	if a == nil {
-		return nil
+// DialContext is net.Dialer.DialContext under the Dialer's Policy.
+func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	n, err := d.p.Network(network)
+	if err != nil {
+		return nil, &net.OpError{Op: "dial", Net: network, Err: err}
 	}
-	return p.checkIP(a.AddrPort().Addr())
+	return d.d.DialContext(ctx, n, address)
 }
 
-// checkIP returns ErrIPFamilyNotAllowed if addr is of a family p excludes.
-// IPv4-mapped IPv6 addresses count as IPv4. An invalid addr, which is what a
-// UDPAddr with no IP (a wildcard bind such as ":8089") yields, is allowed:
-// the network already decides its family. The unspecified addresses
-// "0.0.0.0" and "::" are checked like any other literal.
-func (p *Policy) checkIP(addr netip.Addr) error {
-	if !addr.IsValid() {
-		return nil
-	}
-	is4 := addr.Unmap().Is4()
-	switch fam := p.IPFamily(); {
-	case fam == IPAny,
-		fam == IPv4Only && is4,
-		fam == IPv6Only && !is4:
-		return nil
-	default:
-		return fmt.Errorf("%w: address %s under ip-family %s", ErrIPFamilyNotAllowed, addr, fam)
-	}
+// NetDialer returns a copy of the Dialer's net.Dialer, for APIs that need one,
+// such as tls.Dialer and tls.DialWithDialer. It doesn't rewrite the network,
+// so pass the network through Policy.Network first. It still refuses a socket
+// the Policy refuses, which includes an IPv4 socket for a "tcp" dial to an
+// empty host under ipv6.
+func (d *Dialer) NetDialer() *net.Dialer {
+	nd := d.d
+	return &nd
 }
