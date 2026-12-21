@@ -228,13 +228,16 @@ func (p *Policy) Network(network string) (string, error) {
 
 // CheckAddress returns an error if address, a "host:port", has an IP literal
 // host of a family p doesn't allow. IPv4-mapped IPv6 literals
-// ("::ffff:a.b.c.d") count as IPv4. Host names and an empty host are allowed;
-// the network decides which addresses they resolve to. Under an IP family
-// restriction it also returns the error for an address that isn't a
-// "host:port"; under IPAny it doesn't parse address at all. Config validation
-// uses it to report a bad bind address before anything listens.
+// ("::ffff:a.b.c.d") count as IPv4. Host names, an empty host and an empty
+// address are allowed; the network decides which addresses they resolve to.
+// Under an IP family restriction it also returns the error for any other
+// address that isn't a "host:port"; under IPAny it doesn't parse address at
+// all. Config validation uses it to report a bad bind address before anything
+// listens.
 func (p *Policy) CheckAddress(address string) error {
-	if p.IPFamily() == IPAny {
+	// The net package treats "" as an empty host and port, though Go doesn't
+	// document it.
+	if p.IPFamily() == IPAny || address == "" {
 		return nil
 	}
 	host, _, err := net.SplitHostPort(address)

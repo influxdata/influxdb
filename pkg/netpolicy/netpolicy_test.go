@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/influxdata/influxdb/pkg/netpolicy"
+	th "github.com/influxdata/influxdb/pkg/testing/helper"
 	"github.com/stretchr/testify/require"
 )
 
@@ -289,6 +290,7 @@ func TestPolicy_CheckAddress(t *testing.T) {
 		{"localhost:8086", true, true},
 		{"influxdb.example.com:8086", true, true},
 		{":8086", true, true},
+		{"", true, true},
 	} {
 		t.Run(tc.address, func(t *testing.T) {
 			var p *netpolicy.Policy
@@ -370,6 +372,29 @@ func TestPolicy_Listen(t *testing.T) {
 		requireDial(t, "127.0.0.1", p)
 		skipWithoutLoopback(t, "::1")
 		requireConnRefused(t, "::1", p)
+	})
+
+	// An empty address listens on the family's unspecified address.
+	t.Run("empty address", func(t *testing.T) {
+		for _, tc := range []struct {
+			p        *netpolicy.Policy
+			loopback string
+			want     netip.Addr
+		}{
+			{ipv4, "127.0.0.1", netip.IPv4Unspecified()},
+			{ipv6, "::1", netip.IPv6Unspecified()},
+		} {
+			t.Run(tc.p.IPFamily().String(), func(t *testing.T) {
+				skipWithoutLoopback(t, tc.loopback)
+				ln, err := tc.p.Listen("tcp", "")
+				require.NoError(t, err)
+				defer th.CheckedClose(t, ln)()
+				ap, err := netip.ParseAddrPort(ln.Addr().String())
+				require.NoError(t, err)
+				require.Equal(t, tc.want, ap.Addr())
+				require.NotZero(t, ap.Port())
+			})
+		}
 	})
 
 	t.Run("refused before listening", func(t *testing.T) {
@@ -562,16 +587,18 @@ func TestPolicy_UDP(t *testing.T) {
 			loopback string
 			is4      bool
 		}{{ipv4, "127.0.0.1", true}, {ipv6, "::1", false}} {
-			t.Run(tc.p.IPFamily().String(), func(t *testing.T) {
-				skipWithoutLoopback(t, tc.loopback)
-				laddr, err := tc.p.ResolveUDPAddr("udp", ":0")
-				require.NoError(t, err)
-				c, err := tc.p.ListenUDP("udp", laddr)
-				require.NoError(t, err)
-				defer func() { require.NoError(t, c.Close()) }()
-				got := c.LocalAddr().(*net.UDPAddr).AddrPort().Addr()
-				require.Equal(t, tc.is4, got.Is4(), got)
-			})
+			for _, address := range []string{":0", ""} {
+				t.Run(tc.p.IPFamily().String()+"/"+address, func(t *testing.T) {
+					skipWithoutLoopback(t, tc.loopback)
+					laddr, err := tc.p.ResolveUDPAddr("udp", address)
+					require.NoError(t, err)
+					c, err := tc.p.ListenUDP("udp", laddr)
+					require.NoError(t, err)
+					defer th.CheckedClose(t, c)()
+					got := c.LocalAddr().(*net.UDPAddr).AddrPort().Addr()
+					require.Equal(t, tc.is4, got.Is4(), "unexpected IP family")
+				})
+			}
 		}
 	})
 
