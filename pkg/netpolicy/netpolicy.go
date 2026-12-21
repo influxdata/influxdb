@@ -10,11 +10,11 @@ package netpolicy
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"strings"
-	"syscall"
 )
 
 var (
@@ -281,41 +281,20 @@ func (p *Policy) DialUDP(network string, laddr, raddr *net.UDPAddr) (*net.UDPCon
 	return net.DialUDP(n, laddr, raddr)
 }
 
-// Dialer dials under a Policy. Dial and DialContext pass the network through
-// Policy.Network, so a "tcp" dial uses only the allowed IP family.
+// Dialer dials under a Policy. Every method passes the network through
+// Policy.Network, so a "tcp" dial uses only the allowed IP family. It never
+// hands out its net.Dialer, so a dial can't skip that step.
 type Dialer struct {
 	p *Policy
 	d net.Dialer
 }
 
 // Dialer returns a Dialer with base's settings, or a zero net.Dialer's when
-// base is nil. Any Control or ControlContext on base still runs, after p's
-// check of the socket.
+// base is nil.
 func (p *Policy) Dialer(base *net.Dialer) *Dialer {
 	d := &Dialer{p: p}
 	if base != nil {
 		d.d = *base
-	}
-	if p.IPFamily() == IPAny && p.UDP() == UDPAllow {
-		return d
-	}
-
-	prevCtx, prev := d.d.ControlContext, d.d.Control
-	d.d.Control = nil
-	d.d.ControlContext = func(ctx context.Context, network, address string, c syscall.RawConn) error {
-		// Go passes the socket's family-specific network ("tcp4", "udp6",
-		// ...), so a socket p refuses is caught even when the network given
-		// to a NetDialer wasn't passed through Network.
-		if _, err := p.Network(network); err != nil {
-			return err
-		}
-		switch {
-		case prevCtx != nil:
-			return prevCtx(ctx, network, address, c)
-		case prev != nil:
-			return prev(network, address, c)
-		}
-		return nil
 	}
 	return d
 }
@@ -334,12 +313,20 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	return d.d.DialContext(ctx, n, address)
 }
 
-// NetDialer returns a copy of the Dialer's net.Dialer, for APIs that need one,
-// such as tls.Dialer and tls.DialWithDialer. It doesn't rewrite the network,
-// so pass the network through Policy.Network first. It still refuses a socket
-// the Policy refuses, which includes an IPv4 socket for a "tcp" dial to an
-// empty host under ipv6.
-func (d *Dialer) NetDialer() *net.Dialer {
-	nd := d.d
-	return &nd
+// DialTLS is tls.DialWithDialer under the Dialer's Policy. The returned
+// net.Conn is a *tls.Conn.
+func (d *Dialer) DialTLS(network, address string, config *tls.Config) (net.Conn, error) {
+	return d.DialTLSContext(context.Background(), network, address, config)
+}
+
+// DialTLSContext is tls.Dialer.DialContext under the Dialer's Policy. As
+// there, a config without a ServerName gets the host from address. The
+// returned net.Conn is a *tls.Conn.
+func (d *Dialer) DialTLSContext(ctx context.Context, network, address string, config *tls.Config) (net.Conn, error) {
+	n, err := d.p.Network(network)
+	if err != nil {
+		return nil, &net.OpError{Op: "dial", Net: network, Err: err}
+	}
+	td := tls.Dialer{NetDialer: &d.d, Config: config}
+	return td.DialContext(ctx, n, address)
 }
