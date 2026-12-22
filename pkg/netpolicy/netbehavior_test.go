@@ -11,7 +11,7 @@ import (
 // document but netpolicy matches, so a Go release that changes it is caught.
 
 const emptyNetworkChanged = "Go changed the net package's undocumented handling of an empty UDP network (\"\"); " +
-	"update netpolicy.ResolveUDPAddr to match (see TestNetResolveUDPAddrEmptyNetwork)"
+	"update netpolicy to match (see TestNetResolveUDPAddrEmptyNetwork)"
 
 // TestNetResolveUDPAddrEmptyNetwork pins that net.ResolveUDPAddr takes an empty
 // network to mean "udp", and that ListenUDP and DialUDP refuse it. Go doesn't
@@ -42,8 +42,6 @@ func TestNetResolveUDPAddrEmptyNetwork(t *testing.T) {
 // c is nil.
 func requireUnknownNetwork(t *testing.T, c *net.UDPConn, err error) {
 	t.Helper()
-	var une net.UnknownNetworkError
-	require.ErrorAs(t, err, &une, emptyNetworkChanged)
-	require.Equal(t, net.UnknownNetworkError(""), une, emptyNetworkChanged)
+	require.ErrorIs(t, err, net.UnknownNetworkError(""), emptyNetworkChanged)
 	require.Nil(t, c, emptyNetworkChanged)
 }

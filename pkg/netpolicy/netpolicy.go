@@ -43,19 +43,22 @@ func enumString[T ~int](names []string, v T, typ string) string {
 	return fmt.Sprintf("%s(%d)", typ, int(v))
 }
 
-// enumParse returns the value whose name matches text, ignoring case. Empty
-// text is the zero value. An unknown name returns errUnknown, listing names.
-func enumParse[T ~int](names []string, text []byte, errUnknown error) (T, error) {
+// enumUnmarshal sets v to the value whose name matches text, ignoring case.
+// Empty text is the zero value. An unknown name leaves v alone and returns
+// errUnknown, listing names.
+func enumUnmarshal[T ~int](v *T, names []string, text []byte, errUnknown error) error {
 	name := string(text)
 	if name == "" {
-		return 0, nil
+		*v = 0
+		return nil
 	}
 	for i, n := range names {
 		if strings.EqualFold(name, n) {
-			return T(i), nil
+			*v = T(i)
+			return nil
 		}
 	}
-	return 0, fmt.Errorf("%w: %q. available values: %s", errUnknown, name, strings.Join(names, ", "))
+	return fmt.Errorf("%w: %q. available values: %s", errUnknown, name, strings.Join(names, ", "))
 }
 
 // IPFamily determines which IP family sockets use. In TOML it is a
@@ -91,12 +94,7 @@ func (f IPFamily) MarshalText() ([]byte, error) { return []byte(f.String()), nil
 // UnmarshalText sets f from a case-insensitive family name. An empty name sets
 // the zero value, IPAny.
 func (f *IPFamily) UnmarshalText(text []byte) error {
-	v, err := enumParse[IPFamily](ipFamilyNames, text, ErrUnknownIPFamily)
-	if err != nil {
-		return err
-	}
-	*f = v
-	return nil
+	return enumUnmarshal(f, ipFamilyNames, text, ErrUnknownIPFamily)
 }
 
 // suffix returns the network suffix that should be used for dial and listen
@@ -139,12 +137,7 @@ func (u UDPPolicy) MarshalText() ([]byte, error) { return []byte(u.String()), ni
 // UnmarshalText sets u from a case-insensitive policy name. An empty name sets
 // the zero value, UDPAllow.
 func (u *UDPPolicy) UnmarshalText(text []byte) error {
-	v, err := enumParse[UDPPolicy](udpPolicyNames, text, ErrUnknownUDPPolicy)
-	if err != nil {
-		return err
-	}
-	*u = v
-	return nil
+	return enumUnmarshal(u, udpPolicyNames, text, ErrUnknownUDPPolicy)
 }
 
 // Options are the network rules. They are set at startup.
