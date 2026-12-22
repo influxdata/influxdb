@@ -1024,7 +1024,7 @@ mod serialization {
     {
         fn encode_by_ref(
             &self,
-            buf: &mut DB::ArgumentBuffer<'q>,
+            buf: &mut DB::ArgumentBuffer,
         ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
             <sqlx::types::Json<&proto::PartitionTemplate> as sqlx::Encode<'_, DB>>::encode_by_ref(
                 &sqlx::types::Json(&self.0),
@@ -1520,7 +1520,7 @@ mod tests {
     use assert_matches::assert_matches;
     use chrono::TimeZone;
     use proptest::prelude::*;
-    use sqlx::Encode;
+    use sqlx::Connection;
     use test_helpers::assert_error;
 
     use super::*;
@@ -2660,8 +2660,8 @@ mod tests {
     // the encode/decode implementations need to be stable if we want to avoid having to
     // migrate the values stored in the database.
 
-    #[test]
-    fn proto_encode_json_stability() {
+    #[sqlx::test]
+    async fn proto_encode_json_stability() {
         let custom_template = proto::PartitionTemplate {
             parts: vec![
                 proto::TemplatePart {
@@ -2685,29 +2685,22 @@ mod tests {
         ]}";
 
         let namespace = NamespacePartitionTemplateOverride::try_from(custom_template).unwrap();
-        let mut buf = Default::default();
-        let _ = <NamespacePartitionTemplateOverride as Encode<'_, sqlx::Sqlite>>::encode_by_ref(
-            &namespace, &mut buf,
-        );
-
-        fn extract_sqlite_argument_text(
-            argument_value: &sqlx::sqlite::SqliteArgumentValue<'_>,
-        ) -> String {
-            match argument_value {
-                sqlx::sqlite::SqliteArgumentValue::Text(cow) => cow.to_string(),
-                other => panic!("Expected Text values, got: {other:?}"),
-            }
-        }
-
-        let namespace_json_str: String = buf.iter().map(extract_sqlite_argument_text).collect();
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let namespace_json_str: String = sqlx::query_scalar("SELECT ?")
+            .bind(&namespace)
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
         assert_eq!(namespace_json_str, expected_json_str);
 
         let table = TablePartitionTemplateOverride::try_new(None, &namespace).unwrap();
-        let mut buf = Default::default();
-        let _ = <TablePartitionTemplateOverride as Encode<'_, sqlx::Sqlite>>::encode_by_ref(
-            &table, &mut buf,
-        );
-        let table_json_str: String = buf.iter().map(extract_sqlite_argument_text).collect();
+        let table_json_str: String = sqlx::query_scalar("SELECT ?")
+            .bind(&table)
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
         assert_eq!(table_json_str, expected_json_str);
         assert_eq!(table.len(), 3);
     }

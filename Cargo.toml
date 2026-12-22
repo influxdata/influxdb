@@ -223,7 +223,7 @@ siphasher = "1.0"
 snafu = "0.8"
 snap = "1.0.0"
 # NOTE(tjh): explicitly add sqlite feature as the `data_types` crate relies on it
-sqlx = { version = "0.8.6", features = ["sqlite"] }
+sqlx = { version = "0.9.1", features = ["sqlite-bundled"] }
 sysinfo = { version = "0.39.5", default-features = false, features = ["system", "disk"] }
 # `full` is needed for `syn::parse_file`, used by catalog format-stability tests
 syn = { version = "2.0", features = ["full"] }
