@@ -396,46 +396,35 @@ func TestPolicy_Listen(t *testing.T) {
 		require.NoError(t, ln.Close())
 	})
 
-	t.Run("ipv6 localhost binds ::1", func(t *testing.T) {
-		skipWithoutLoopback(t, "::1")
-		addrs, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip6", "localhost")
-		if err != nil || len(addrs) == 0 {
-			t.Skipf("localhost has no IPv6 address: %v", err)
-		}
-		ln, err := ipv6.Listen("tcp", "localhost:0")
-		require.NoError(t, err)
-		defer th.CheckedClose(t, ln)()
-		ap, err := netip.ParseAddrPort(ln.Addr().String())
-		require.NoError(t, err)
-		require.Equal(t, netip.IPv6Loopback(), ap.Addr())
-	})
+	for _, tc := range []struct {
+		p        *netpolicy.Policy
+		lookup   string
+		allowed  string
+		excluded string
+	}{
+		{ipv6, "ip6", "::1", "127.0.0.1"},
+		{ipv4, "ip4", "127.0.0.1", "::1"},
+	} {
+		t.Run(tc.p.IPFamily().String(), func(t *testing.T) {
+			skipWithoutLoopback(t, tc.allowed)
 
-	t.Run("ipv4 localhost binds 127.0.0.1", func(t *testing.T) {
-		skipWithoutLoopback(t, "127.0.0.1")
-		ln, err := ipv4.Listen("tcp", "localhost:0")
-		require.NoError(t, err)
-		defer th.CheckedClose(t, ln)()
-		ap, err := netip.ParseAddrPort(ln.Addr().String())
-		require.NoError(t, err)
-		require.Equal(t, netip.MustParseAddr("127.0.0.1"), ap.Addr())
-	})
+			t.Run("localhost binds the loopback", func(t *testing.T) {
+				if _, err := net.DefaultResolver.LookupNetIP(context.Background(), tc.lookup, "localhost"); err != nil {
+					t.Skipf("localhost has no address in the family: %v", err)
+				}
+				ln, err := tc.p.Listen("tcp", "localhost:0")
+				require.Equal(t, "*net.TCPListener "+tc.allowed, listenResult(t, ln, err))
+			})
 
-	// A plain "tcp" wildcard listener is dual-stack; under a family it isn't.
-	t.Run("ipv6 wildcard refuses IPv4 clients", func(t *testing.T) {
-		skipWithoutLoopback(t, "::1")
-		ln, err := ipv6.Listen("tcp", ":0")
-		require.NoError(t, err)
-		defer th.CheckedClose(t, ln)()
-		requireOnlyAccepts(t, ln, "::1", "127.0.0.1")
-	})
-
-	t.Run("ipv4 wildcard refuses IPv6 clients", func(t *testing.T) {
-		skipWithoutLoopback(t, "127.0.0.1")
-		ln, err := ipv4.Listen("tcp", ":0")
-		require.NoError(t, err)
-		defer th.CheckedClose(t, ln)()
-		requireOnlyAccepts(t, ln, "127.0.0.1", "::1")
-	})
+			// A plain "tcp" wildcard listener is dual-stack; under a family it isn't.
+			t.Run("wildcard refuses the other family", func(t *testing.T) {
+				ln, err := tc.p.Listen("tcp", ":0")
+				require.NoError(t, err)
+				defer th.CheckedClose(t, ln)()
+				requireOnlyAccepts(t, ln, tc.allowed, tc.excluded)
+			})
+		})
+	}
 
 	// The family's network decides every address as the net package does,
 	// including what Go doesn't document: "" is the unspecified address, and
