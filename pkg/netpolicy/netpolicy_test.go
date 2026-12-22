@@ -639,46 +639,54 @@ func TestPolicy_Dialer(t *testing.T) {
 		require.Nil(t, c)
 	})
 
-	// The base Control sees each socket, with the rewritten network.
+	// The base Control sees each socket, with the socket's network.
 	t.Run("uses base settings", func(t *testing.T) {
-		skipWithoutLoopback(t, "::1")
-		errBase := errors.New("base control ran")
-		var got []string
-		base := &net.Dialer{Control: func(network, address string, _ syscall.RawConn) error {
-			got = append(got, network+" "+address)
-			return errBase
-		}}
-		d := ipv6.Dialer(base)
-		base.Control = nil // d has its own copy
+		for _, tc := range []struct {
+			p        *netpolicy.Policy
+			network  string
+			allowed  string
+			excluded string // empty if p excludes nothing
+		}{
+			{netpolicy.Unrestricted(), "tcp4", "127.0.0.1", ""},
+			{netpolicy.Unrestricted(), "tcp6", "::1", ""},
+			{ipv4, "tcp4", "127.0.0.1", "::1"},
+			{ipv6, "tcp6", "::1", "127.0.0.1"},
+		} {
+			t.Run(tc.p.IPFamily().String()+"/"+tc.network, func(t *testing.T) {
+				skipWithoutLoopback(t, tc.allowed)
+				errBase := errors.New("base control ran")
+				var got []string
+				base := &net.Dialer{Control: func(network, address string, _ syscall.RawConn) error {
+					got = append(got, network+" "+address)
+					return errBase
+				}}
+				d := tc.p.Dialer(base)
+				base.Control = nil // d has its own copy
 
-		c, err := d.Dial("tcp", "[::1]:9")
-		require.ErrorIs(t, err, errBase)
-		require.Nil(t, c)
-		tlsConn, err := d.DialTLS("tcp", "[::1]:9", &tls.Config{})
-		require.ErrorIs(t, err, errBase)
-		require.Nil(t, tlsConn)
-		c, err = d.DialTLSContext(context.Background(), "tcp", "[::1]:9", &tls.Config{})
-		require.ErrorIs(t, err, errBase)
-		require.Nil(t, c)
-		require.Equal(t, []string{"tcp6 [::1]:9", "tcp6 [::1]:9", "tcp6 [::1]:9"}, got)
+				address := net.JoinHostPort(tc.allowed, "9")
+				c, err := d.Dial("tcp", address)
+				require.ErrorIs(t, err, errBase)
+				require.Nil(t, c)
+				tlsConn, err := d.DialTLS("tcp", address, &tls.Config{})
+				require.ErrorIs(t, err, errBase)
+				require.Nil(t, tlsConn)
+				c, err = d.DialTLSContext(context.Background(), "tcp", address, &tls.Config{})
+				require.ErrorIs(t, err, errBase)
+				require.Nil(t, c)
+				want := tc.network + " " + address
+				require.Equal(t, []string{want, want, want}, got)
+				require.Nil(t, base.ControlContext, "base must not be changed")
 
-		// An address of the excluded family never reaches it.
-		c, err = d.Dial("tcp", "127.0.0.1:9")
-		require.EqualError(t, err, "dial tcp6: address 127.0.0.1: no suitable address found")
-		require.Nil(t, c)
-		require.Len(t, got, 3)
-		require.Nil(t, base.ControlContext, "base must not be changed")
-	})
-
-	t.Run("unrestricted uses base settings", func(t *testing.T) {
-		skipWithoutLoopback(t, "::1")
-		errBase := errors.New("base control ran")
-		d := netpolicy.Unrestricted().Dialer(&net.Dialer{
-			Control: func(string, string, syscall.RawConn) error { return errBase },
-		})
-		c, err := d.Dial("tcp", "[::1]:9")
-		require.ErrorIs(t, err, errBase)
-		require.Nil(t, c)
+				if tc.excluded == "" {
+					return
+				}
+				// An address of the excluded family never reaches it.
+				c, err = d.Dial("tcp", net.JoinHostPort(tc.excluded, "9"))
+				require.EqualError(t, err, "dial "+tc.network+": address "+tc.excluded+": no suitable address found")
+				require.Nil(t, c)
+				require.Len(t, got, 3)
+			})
+		}
 	})
 }
 
