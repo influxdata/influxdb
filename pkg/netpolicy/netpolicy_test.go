@@ -40,6 +40,22 @@ func skipWithoutLoopback(t *testing.T, host string) {
 	require.NoError(t, ln.Close())
 }
 
+// listenAll listens on every IP family the host has, so only the dialer picks
+// one. Without 127.0.0.1, Go opens a "tcp" wildcard as an IPv4-only socket, so
+// "tcp6" is used there.
+func listenAll(t *testing.T) net.Listener {
+	t.Helper()
+	network := "tcp"
+	if ln, err := net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		network = "tcp6"
+	} else {
+		require.NoError(t, ln.Close())
+	}
+	ln, err := net.Listen(network, ":0")
+	require.NoError(t, err)
+	return ln
+}
+
 // port returns ln's port as a string.
 func port(t *testing.T, ln net.Listener) string {
 	t.Helper()
@@ -48,22 +64,22 @@ func port(t *testing.T, ln net.Listener) string {
 	return strconv.Itoa(int(ap.Port()))
 }
 
-// requireDial requires that a plain dial to host:port succeeds.
-func requireDial(t *testing.T, host, port string) {
+// requireOnlyAccepts requires that ln accepts connections to own but not to
+// other. Another process may hold ln's port on other, so that dial's result
+// says nothing about ln.
+func requireOnlyAccepts(t *testing.T, ln net.Listener, own, other string) {
 	t.Helper()
-	c, err := net.Dial("tcp", net.JoinHostPort(host, port))
-	require.NoError(t, err)
-	require.NoError(t, c.Close())
-}
-
-// requireConnRefused requires that a plain dial to host:port is refused.
-func requireConnRefused(t *testing.T, host, port string) {
-	t.Helper()
-	c, err := net.Dial("tcp", net.JoinHostPort(host, port))
-	if err == nil {
-		require.NoError(t, c.Close())
+	p := port(t, ln)
+	if c, err := net.Dial("tcp", net.JoinHostPort(other, p)); err == nil {
+		defer th.CheckedClose(t, c)()
 	}
-	require.ErrorIs(t, err, syscall.ECONNREFUSED)
+	want, err := net.Dial("tcp", net.JoinHostPort(own, p))
+	require.NoError(t, err)
+	defer th.CheckedClose(t, want)()
+	got, err := ln.Accept()
+	require.NoError(t, err)
+	defer th.CheckedClose(t, got)()
+	require.Equal(t, want.LocalAddr().String(), got.RemoteAddr().String())
 }
 
 // requireRemoteHost requires that c is connected to host, then closes c.
@@ -89,15 +105,14 @@ func listenHost(t *testing.T, ln net.Listener, err error) string {
 	return host
 }
 
-// tlsServer starts an HTTPS server on a dual-stack wildcard listener. It
+// tlsServer starts an HTTPS server on a listenAll listener. It
 // returns the server's port and a config that trusts its certificate, which
 // covers 127.0.0.1 and ::1.
 func tlsServer(t *testing.T) (string, *tls.Config) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
 	require.NoError(t, srv.Listener.Close())
-	ln, err := net.Listen("tcp", ":0")
-	require.NoError(t, err)
+	ln := listenAll(t)
 	srv.Listener = ln
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
@@ -238,6 +253,11 @@ func TestPolicy_Accessors(t *testing.T) {
 	require.Equal(t, netpolicy.IPAny, p.IPFamily())
 	require.Equal(t, netpolicy.UDPAllow, p.UDP())
 
+	p = netpolicy.Unrestricted()
+	require.NotNil(t, p)
+	require.Equal(t, netpolicy.IPAny, p.IPFamily())
+	require.Equal(t, netpolicy.UDPAllow, p.UDP())
+
 	p = netpolicy.New(netpolicy.Options{IPFamily: netpolicy.IPv6Only, UDP: netpolicy.UDPDeny})
 	require.Equal(t, netpolicy.IPv6Only, p.IPFamily())
 	require.Equal(t, netpolicy.UDPDeny, p.UDP())
@@ -355,7 +375,7 @@ func TestPolicy_Network_UDPDeny(t *testing.T) {
 func TestPolicy_Listen(t *testing.T) {
 	t.Run("nil policy", func(t *testing.T) {
 		var p *netpolicy.Policy
-		ln, err := p.Listen("tcp", "localhost:0")
+		ln, err := p.Listen("tcp", ":0")
 		require.NoError(t, err)
 		require.NoError(t, ln.Close())
 	})
@@ -390,10 +410,7 @@ func TestPolicy_Listen(t *testing.T) {
 		ln, err := ipv6.Listen("tcp", ":0")
 		require.NoError(t, err)
 		defer th.CheckedClose(t, ln)()
-		p := port(t, ln)
-		requireDial(t, "::1", p)
-		skipWithoutLoopback(t, "127.0.0.1")
-		requireConnRefused(t, "127.0.0.1", p)
+		requireOnlyAccepts(t, ln, "::1", "127.0.0.1")
 	})
 
 	t.Run("ipv4 wildcard refuses IPv6 clients", func(t *testing.T) {
@@ -401,10 +418,7 @@ func TestPolicy_Listen(t *testing.T) {
 		ln, err := ipv4.Listen("tcp", ":0")
 		require.NoError(t, err)
 		defer th.CheckedClose(t, ln)()
-		p := port(t, ln)
-		requireDial(t, "127.0.0.1", p)
-		skipWithoutLoopback(t, "::1")
-		requireConnRefused(t, "::1", p)
+		requireOnlyAccepts(t, ln, "127.0.0.1", "::1")
 	})
 
 	// The family's network decides every address as the net package does,
@@ -467,8 +481,11 @@ func TestPolicy_Listen(t *testing.T) {
 	})
 }
 
+// The Dialer and DialTLS tests need only the allowed family's loopback, so
+// they also run on a single-family host. An excluded literal fails before a
+// socket is opened.
+
 func TestPolicy_Dialer(t *testing.T) {
-	// The listener is dual-stack, so only the dialer picks the family.
 	t.Run("dials only the allowed family", func(t *testing.T) {
 		for _, tc := range []struct {
 			p        *netpolicy.Policy
@@ -480,10 +497,8 @@ func TestPolicy_Dialer(t *testing.T) {
 			{ipv4, "tcp4", "127.0.0.1", []string{"::1"}},
 		} {
 			t.Run(tc.p.IPFamily().String(), func(t *testing.T) {
-				skipWithoutLoopback(t, "127.0.0.1")
-				skipWithoutLoopback(t, "::1")
-				ln, err := net.Listen("tcp", ":0")
-				require.NoError(t, err)
+				skipWithoutLoopback(t, tc.allowed)
+				ln := listenAll(t)
 				defer th.CheckedClose(t, ln)()
 				p := port(t, ln)
 				d := tc.p.Dialer(nil)
@@ -508,10 +523,8 @@ func TestPolicy_Dialer(t *testing.T) {
 	// IPv6 socket, which can reach IPv4; the rewritten network gets an
 	// IPv6-only one.
 	t.Run("LocalAddr of ::", func(t *testing.T) {
-		skipWithoutLoopback(t, "127.0.0.1")
 		skipWithoutLoopback(t, "::1")
-		ln, err := net.Listen("tcp", ":0")
-		require.NoError(t, err)
+		ln := listenAll(t)
 		defer th.CheckedClose(t, ln)()
 		p := port(t, ln)
 
@@ -546,16 +559,14 @@ func TestPolicy_Dialer(t *testing.T) {
 			{ipv4, "127.0.0.1"},
 		} {
 			t.Run(tc.p.IPFamily().String(), func(t *testing.T) {
-				skipWithoutLoopback(t, "127.0.0.1")
-				skipWithoutLoopback(t, "::1")
+				skipWithoutLoopback(t, tc.allowed)
 				addrs, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip", "localhost")
 				require.NoError(t, err)
 				if len(addrs) < 2 {
 					t.Skipf("localhost doesn't resolve to both families: %v", addrs)
 				}
 
-				ln, err := net.Listen("tcp", ":0")
-				require.NoError(t, err)
+				ln := listenAll(t)
 				defer th.CheckedClose(t, ln)()
 				c, err := tc.p.Dialer(nil).Dial("tcp", net.JoinHostPort("localhost", port(t, ln)))
 				require.NoError(t, err)
@@ -574,9 +585,7 @@ func TestPolicy_Dialer(t *testing.T) {
 		require.ErrorIs(t, err, netpolicy.ErrUDPDenied)
 		require.Nil(t, tlsConn)
 
-		skipWithoutLoopback(t, "127.0.0.1")
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
+		ln := listenAll(t)
 		defer th.CheckedClose(t, ln)()
 		c, err = d.Dial("tcp", ln.Addr().String())
 		require.NoError(t, err)
@@ -604,6 +613,18 @@ func TestPolicy_Dialer(t *testing.T) {
 		require.NoError(t, c.Close())
 	})
 
+	t.Run("honors the context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		d := ipv6.Dialer(nil)
+		c, err := d.DialContext(ctx, "tcp", "[::1]:9")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, c)
+		c, err = d.DialTLSContext(ctx, "tcp", "[::1]:9", &tls.Config{})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, c)
+	})
+
 	// The base Control sees each socket, with the rewritten network.
 	t.Run("uses base settings", func(t *testing.T) {
 		skipWithoutLoopback(t, "::1")
@@ -614,6 +635,7 @@ func TestPolicy_Dialer(t *testing.T) {
 			return errBase
 		}}
 		d := ipv6.Dialer(base)
+		base.Control = nil // d has its own copy
 
 		c, err := d.Dial("tcp", "[::1]:9")
 		require.ErrorIs(t, err, errBase)
@@ -621,20 +643,21 @@ func TestPolicy_Dialer(t *testing.T) {
 		tlsConn, err := d.DialTLS("tcp", "[::1]:9", &tls.Config{})
 		require.ErrorIs(t, err, errBase)
 		require.Nil(t, tlsConn)
-		require.Equal(t, []string{"tcp6 [::1]:9", "tcp6 [::1]:9"}, got)
+		c, err = d.DialTLSContext(context.Background(), "tcp", "[::1]:9", &tls.Config{})
+		require.ErrorIs(t, err, errBase)
+		require.Nil(t, c)
+		require.Equal(t, []string{"tcp6 [::1]:9", "tcp6 [::1]:9", "tcp6 [::1]:9"}, got)
 
 		// An address of the excluded family never reaches it.
 		c, err = d.Dial("tcp", "127.0.0.1:9")
 		require.EqualError(t, err, "dial tcp6: address 127.0.0.1: no suitable address found")
 		require.Nil(t, c)
-		require.Len(t, got, 2)
+		require.Len(t, got, 3)
 		require.Nil(t, base.ControlContext, "base must not be changed")
 	})
 }
 
 func TestPolicy_DialTLS(t *testing.T) {
-	skipWithoutLoopback(t, "127.0.0.1")
-	skipWithoutLoopback(t, "::1")
 	p, config := tlsServer(t)
 
 	t.Run("dials only the allowed family", func(t *testing.T) {
@@ -648,6 +671,7 @@ func TestPolicy_DialTLS(t *testing.T) {
 			{ipv4, "tcp4", "127.0.0.1", "::1"},
 		} {
 			t.Run(tc.p.IPFamily().String(), func(t *testing.T) {
+				skipWithoutLoopback(t, tc.allowed)
 				d := tc.p.Dialer(nil)
 				tlsConn, err := d.DialTLS("tcp", net.JoinHostPort(tc.allowed, p), config)
 				require.NoError(t, err)
@@ -669,6 +693,7 @@ func TestPolicy_DialTLS(t *testing.T) {
 	})
 
 	t.Run("LocalAddr of ::", func(t *testing.T) {
+		skipWithoutLoopback(t, "::1")
 		d := ipv6.Dialer(&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv6unspecified}})
 		c, err := d.DialTLS("tcp", net.JoinHostPort("127.0.0.1", p), config)
 		require.EqualError(t, err, "dial tcp6: address 127.0.0.1: no suitable address found")
@@ -681,6 +706,7 @@ func TestPolicy_DialTLS(t *testing.T) {
 	// As with tls.Dialer, a config without a ServerName verifies the host in
 	// the address, so a wrong ServerName shows verification is on.
 	t.Run("verifies the server name", func(t *testing.T) {
+		skipWithoutLoopback(t, "::1")
 		wrong := config.Clone()
 		wrong.ServerName = "wrong.example"
 		c, err := ipv6.Dialer(nil).DialTLS("tcp", net.JoinHostPort("::1", p), wrong)
@@ -690,17 +716,28 @@ func TestPolicy_DialTLS(t *testing.T) {
 	})
 
 	t.Run("refused network", func(t *testing.T) {
-		c, err := ipv4.Dialer(nil).DialTLS("tcp6", net.JoinHostPort("::1", p), config)
+		const want = `dial tcp6: IP family not allowed: network "tcp6" under ip-family ipv4`
+		d := ipv4.Dialer(nil)
+		tlsConn, err := d.DialTLS("tcp6", net.JoinHostPort("::1", p), config)
 		require.ErrorIs(t, err, netpolicy.ErrIPFamilyNotAllowed)
-		require.EqualError(t, err, `dial tcp6: IP family not allowed: network "tcp6" under ip-family ipv4`)
+		require.EqualError(t, err, want)
+		require.Nil(t, tlsConn)
+		c, err := d.DialTLSContext(context.Background(), "tcp6", net.JoinHostPort("::1", p), config)
+		require.ErrorIs(t, err, netpolicy.ErrIPFamilyNotAllowed)
+		require.EqualError(t, err, want)
 		require.Nil(t, c)
 	})
 
 	t.Run("nil policy", func(t *testing.T) {
 		var np *netpolicy.Policy
-		c, err := np.Dialer(nil).DialTLS("tcp", net.JoinHostPort("127.0.0.1", p), config)
-		require.NoError(t, err)
-		requireRemoteHost(t, c, "127.0.0.1")
+		for _, host := range []string{"127.0.0.1", "::1"} {
+			t.Run(host, func(t *testing.T) {
+				skipWithoutLoopback(t, host)
+				c, err := np.Dialer(nil).DialTLS("tcp", net.JoinHostPort(host, p), config)
+				require.NoError(t, err)
+				requireRemoteHost(t, c, host)
+			})
+		}
 	})
 }
 
@@ -730,13 +767,13 @@ func TestPolicy_UDP(t *testing.T) {
 	// workarounds: "[::]" under "udp4" is 0.0.0.0, and 0.0.0.0 under "udp6"
 	// is "::".
 	t.Run("addresses match net with the family's network", func(t *testing.T) {
-		skipWithoutLoopback(t, "127.0.0.1")
-		skipWithoutLoopback(t, "::1")
 		for _, tc := range []struct {
-			p       *netpolicy.Policy
-			network string
-		}{{ipv4, "udp4"}, {ipv6, "udp6"}} {
+			p        *netpolicy.Policy
+			network  string
+			loopback string
+		}{{ipv4, "udp4", "127.0.0.1"}, {ipv6, "udp6", "::1"}} {
 			t.Run(tc.network, func(t *testing.T) {
+				skipWithoutLoopback(t, tc.loopback)
 				for _, address := range []string{"", ":0", "0.0.0.0:0", "[::]:0", "127.0.0.1:0", "[::1]:0"} {
 					got, gotErr := tc.p.ResolveUDPAddr("udp", address)
 					want, wantErr := net.ResolveUDPAddr(tc.network, address)
@@ -874,7 +911,7 @@ func TestPolicy_UDP(t *testing.T) {
 
 	t.Run("nil policy allows UDP", func(t *testing.T) {
 		var p *netpolicy.Policy
-		laddr, err := p.ResolveUDPAddr("udp", "localhost:0")
+		laddr, err := p.ResolveUDPAddr("udp", ":0")
 		require.NoError(t, err)
 		c, err := p.ListenUDP("udp", laddr)
 		require.NoError(t, err)

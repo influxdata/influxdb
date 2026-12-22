@@ -165,6 +165,10 @@ func New(opts Options) *Policy {
 	return &Policy{opts: opts}
 }
 
+// Unrestricted returns a Policy that allows everything. Prefer it to a nil
+// Policy, which looks the same as a forgotten one.
+func Unrestricted() *Policy { return New(Options{}) }
+
 // IPFamily returns the IP family rule. It is IPAny for a nil Policy.
 func (p *Policy) IPFamily() IPFamily {
 	if p == nil {
