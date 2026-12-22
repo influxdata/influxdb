@@ -119,7 +119,8 @@ const (
 	// UDPAllow allows UDP listeners and destinations ("allow").
 	UDPAllow UDPPolicy = iota
 
-	// UDPDeny refuses every UDP listener and destination ("deny").
+	// UDPDeny refuses every UDP listener and destination ("deny"). It doesn't
+	// cover raw IP networks ("ip4:udp"), which influxd never opens.
 	UDPDeny
 )
 
@@ -220,8 +221,8 @@ func (p *Policy) checkUDP(network string) error {
 // IPV6_V6ONLY set, so the kernel refuses IPv4 and IPv4-mapped peers; "tcp4"
 // and "udp4" sockets are AF_INET and never see IPv6. A host name resolves
 // only to addresses of the network's family. Unix sockets, including
-// unixgram, are never affected. Under a restriction, raw IP networks are
-// refused, and a network the net package doesn't know returns
+// unixgram, are never affected. Under an IP family restriction, raw IP
+// networks are refused, and a network the net package doesn't know returns
 // net.UnknownNetworkError, as net would. An unknown IPFamily value refuses
 // every IP network, so it fails closed.
 func (p *Policy) Network(network string) (string, error) {
