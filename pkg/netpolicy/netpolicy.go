@@ -5,7 +5,8 @@
 // "tcp6", and so on. The socket's family then decides what it can reach, so
 // addresses are left to the net package, which handles them as it always does.
 //
-// A nil *Policy means "no restrictions", so tests and tools can pass nil.
+// A nil *Policy means "no restrictions". New code should pass Unrestricted
+// instead, so that a forgotten policy stands out.
 package netpolicy
 
 import (
