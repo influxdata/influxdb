@@ -29,7 +29,8 @@ siphasher = "1.0"
 sha2 = { version = "0.11", default-features = false }
 snafu = "0.9"
 sqlx = { workspace = true, features = [
-    "runtime-tokio-rustls",
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
     "postgres",
     "uuid",
 ] }

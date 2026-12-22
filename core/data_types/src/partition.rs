@@ -195,7 +195,7 @@ impl sqlx::postgres::PgHasArrayType for PartitionKey {
 impl sqlx::Encode<'_, sqlx::Postgres> for PartitionKey {
     fn encode_by_ref(
         &self,
-        buf: &mut <sqlx::Postgres as sqlx::database::Database>::ArgumentBuffer<'_>,
+        buf: &mut sqlx::postgres::PgArgumentBuffer,
     ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         <&str as sqlx::Encode<sqlx::Postgres>>::encode(&self.0, buf)
     }
@@ -220,7 +220,7 @@ impl sqlx::Type<sqlx::Sqlite> for PartitionKey {
 impl sqlx::Encode<'_, sqlx::Sqlite> for PartitionKey {
     fn encode_by_ref(
         &self,
-        buf: &mut <sqlx::Sqlite as sqlx::database::Database>::ArgumentBuffer<'_>,
+        buf: &mut sqlx::sqlite::SqliteArgumentsBuffer,
     ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         <String as sqlx::Encode<sqlx::Sqlite>>::encode(self.0.to_string(), buf)
     }
@@ -447,13 +447,9 @@ impl sqlx::encode::Encode<'_, sqlx::Postgres> for PartitionHashId {
 impl<'q> sqlx::encode::Encode<'q, sqlx::Sqlite> for &'q PartitionHashId {
     fn encode_by_ref(
         &self,
-        args: &mut Vec<sqlx::sqlite::SqliteArgumentValue<'q>>,
+        args: &mut sqlx::sqlite::SqliteArgumentsBuffer,
     ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
-        args.push(sqlx::sqlite::SqliteArgumentValue::Blob(
-            std::borrow::Cow::Borrowed(self.0.as_ref()),
-        ));
-
-        Ok(sqlx::encode::IsNull::No)
+        <&[u8] as sqlx::Encode<sqlx::Sqlite>>::encode(&self.0[..], args)
     }
 }
 
@@ -640,6 +636,24 @@ pub(crate) mod tests {
             "ebd1041daa7c644c99967b817ae607bdcb754c663f2c415f270d6df720280f7a",
             partition_hash_id.to_string()
         );
+    }
+
+    #[sqlx::test]
+    async fn sqlite_encodes_partition_hash_id_as_blob() {
+        use sqlx::Connection;
+
+        let bytes = [0x2a; PARTITION_HASH_ID_SIZE_BYTES];
+        let id = PartitionHashId(Arc::new(bytes));
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let encoded: Vec<u8> = sqlx::query_scalar("SELECT ?")
+            .bind(&id)
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+
+        assert_eq!(encoded, bytes);
     }
 
     proptest! {

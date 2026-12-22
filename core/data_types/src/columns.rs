@@ -376,7 +376,7 @@ where
 {
     fn encode_by_ref(
         &self,
-        buf: &mut DB::ArgumentBuffer<'q>,
+        buf: &mut DB::ArgumentBuffer,
     ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         <i16>::encode(*self as i16, buf)
     }

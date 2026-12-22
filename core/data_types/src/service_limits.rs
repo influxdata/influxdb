@@ -121,7 +121,7 @@ macro_rules! define_service_limit {
         {
             fn encode_by_ref(
                 &self,
-                buf: &mut DB::ArgumentBuffer<'q>,
+                buf: &mut DB::ArgumentBuffer,
             ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
                 <i32 as sqlx::Encode<'_, DB>>::encode_by_ref(&self.get_i32(), buf)
             }
@@ -268,13 +268,7 @@ impl ServiceLimitUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn extract_sqlite_argument_i32(argument_value: &sqlx::sqlite::SqliteArgumentValue<'_>) -> i32 {
-        match argument_value {
-            sqlx::sqlite::SqliteArgumentValue::Int(i) => *i,
-            other => panic!("Expected Int values, got: {other:?}"),
-        }
-    }
+    use sqlx::Connection;
 
     macro_rules! service_limit_test {
         ($type_name:ident, $module_name: ident) => {
@@ -322,16 +316,18 @@ mod tests {
                     );
                 }
 
-                #[test]
-                fn encode() {
+                #[sqlx::test]
+                async fn encode() {
                     let value = $type_name::try_from(10).unwrap();
-                    let mut buf = Default::default();
-                    let _ = <$type_name as sqlx::Encode<'_, sqlx::Sqlite>>::encode_by_ref(
-                        &value, &mut buf,
-                    );
-
-                    let encoded: Vec<_> = buf.iter().map(extract_sqlite_argument_i32).collect();
-                    assert_eq!(encoded, &[value.get_i32()]);
+                    let mut db = sqlx::SqliteConnection::connect("sqlite::memory:")
+                        .await
+                        .unwrap();
+                    let encoded: i32 = sqlx::query_scalar("SELECT ?")
+                        .bind(value)
+                        .fetch_one(&mut db)
+                        .await
+                        .unwrap();
+                    assert_eq!(encoded, value.get_i32());
                 }
             }
         };
