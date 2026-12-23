@@ -43,14 +43,15 @@ var tcpCases = []struct {
 	{"unknown network", ipv6, "TCP", "TCP"},
 }
 
-// skipWithoutLoopback skips the test unless host, "127.0.0.1" or "::1", can
-// be bound.
+// skipWithoutLoopback skips the test if this machine doesn't have host,
+// "127.0.0.1" or "::1", or doesn't support its IP family.
 func skipWithoutLoopback(t *testing.T, host string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
-	if err != nil {
+	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) {
 		t.Skipf("can't bind %s: %v", host, err)
 	}
+	require.NoError(t, err)
 	require.NoError(t, ln.Close())
 }
 
