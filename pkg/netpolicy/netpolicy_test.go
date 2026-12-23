@@ -202,6 +202,10 @@ func TestIPFamily_Text(t *testing.T) {
 	require.EqualError(t, err, `unknown ip-family: "dual". available values: any, ipv4, ipv6`)
 	require.Equal(t, netpolicy.IPv6Only, f, "a failed UnmarshalText must not change the value")
 
+	err = (*netpolicy.IPFamily)(nil).UnmarshalText([]byte("ipv6"))
+	require.ErrorIs(t, err, netpolicy.ErrUnmarshalNil)
+	require.EqualError(t, err, "can't unmarshal into a nil pointer: *netpolicy.IPFamily")
+
 	require.Equal(t, "IPFamily(3)", netpolicy.IPFamily(3).String())
 	require.Equal(t, "IPFamily(-1)", netpolicy.IPFamily(-1).String())
 	text, err := netpolicy.IPFamily(3).MarshalText()
@@ -240,6 +244,10 @@ func TestUDPPolicy_Text(t *testing.T) {
 	require.ErrorIs(t, err, netpolicy.ErrUnknownUDPPolicy)
 	require.EqualError(t, err, `unknown udp-policy: "encrypted-only". available values: allow, deny`)
 	require.Equal(t, netpolicy.UDPDeny, u, "a failed UnmarshalText must not change the value")
+
+	err = (*netpolicy.UDPPolicy)(nil).UnmarshalText([]byte("deny"))
+	require.ErrorIs(t, err, netpolicy.ErrUnmarshalNil)
+	require.EqualError(t, err, "can't unmarshal into a nil pointer: *netpolicy.UDPPolicy")
 
 	require.Equal(t, "UDPPolicy(2)", netpolicy.UDPPolicy(2).String())
 	require.Equal(t, "UDPPolicy(-1)", netpolicy.UDPPolicy(-1).String())

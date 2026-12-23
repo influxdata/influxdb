@@ -53,6 +53,9 @@ var (
 	// ErrUnknownUDPPolicy means a udp-policy value is not one of the names
 	// UDPPolicy accepts.
 	ErrUnknownUDPPolicy = errors.New("unknown udp-policy")
+
+	// ErrUnmarshalNil means UnmarshalText was called on a nil pointer.
+	ErrUnmarshalNil = errors.New("can't unmarshal into a nil pointer")
 )
 
 // enumString returns names[v], or "typ(v)" for a value with no name.
@@ -65,8 +68,11 @@ func enumString[T ~int](names []string, v T, typ string) string {
 
 // enumUnmarshal sets v to the value whose name matches text, ignoring case.
 // Empty text is the zero value. An unknown name leaves v alone and returns
-// errUnknown, listing names.
+// errUnknown, listing names. A nil v returns ErrUnmarshalNil.
 func enumUnmarshal[T ~int](v *T, names []string, text []byte, errUnknown error) error {
+	if v == nil {
+		return fmt.Errorf("%w: %T", ErrUnmarshalNil, v)
+	}
 	name := string(text)
 	if name == "" {
 		*v = 0
