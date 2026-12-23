@@ -61,6 +61,7 @@ func listenAll(t *testing.T) net.Listener {
 	t.Helper()
 	network := "tcp"
 	if ln, err := net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		require.ErrorIs(t, err, syscall.EADDRNOTAVAIL, "not the error for a host without 127.0.0.1")
 		network = "tcp6"
 	} else {
 		require.NoError(t, ln.Close())
