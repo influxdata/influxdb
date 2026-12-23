@@ -18,6 +18,26 @@ import (
 	"strings"
 )
 
+// The networks the net package accepts. It has no constants for them. An IP
+// network needs a protocol to dial or listen, such as NetworkIP4 + ":icmp".
+const (
+	NetworkTCP  = "tcp"
+	NetworkTCP4 = "tcp4"
+	NetworkTCP6 = "tcp6"
+
+	NetworkUDP  = "udp"
+	NetworkUDP4 = "udp4"
+	NetworkUDP6 = "udp6"
+
+	NetworkIP  = "ip"
+	NetworkIP4 = "ip4"
+	NetworkIP6 = "ip6"
+
+	NetworkUnix       = "unix"
+	NetworkUnixgram   = "unixgram"
+	NetworkUnixpacket = "unixpacket"
+)
+
 var (
 	// ErrIPFamilyNotAllowed means a network of an IP family that ip-family
 	// excludes was used.
@@ -180,21 +200,26 @@ func (p *Policy) UDP() UDPPolicy {
 	return p.opts.UDP
 }
 
+// isTCP reports whether network is a TCP network.
+func isTCP(network string) bool {
+	return network == NetworkTCP || network == NetworkTCP4 || network == NetworkTCP6
+}
+
 // isUDP reports whether network is a UDP network.
 func isUDP(network string) bool {
-	return network == "udp" || network == "udp4" || network == "udp6"
+	return network == NetworkUDP || network == NetworkUDP4 || network == NetworkUDP6
 }
 
 // isUnix reports whether network is a unix socket network, which no rule
 // affects.
 func isUnix(network string) bool {
-	return network == "unix" || network == "unixgram" || network == "unixpacket"
+	return network == NetworkUnix || network == NetworkUnixgram || network == NetworkUnixpacket
 }
 
 // isRawIP reports whether network is a raw IP network ("ip4:icmp", "ip6", ...).
 func isRawIP(network string) bool {
 	name, _, _ := strings.Cut(network, ":")
-	return name == "ip" || name == "ip4" || name == "ip6"
+	return name == NetworkIP || name == NetworkIP4 || name == NetworkIP6
 }
 
 // checkUDP returns ErrUDPDenied if network is a UDP network and p refuses UDP.
@@ -227,7 +252,7 @@ func (p *Policy) Network(network string) (string, error) {
 		return network, nil
 	}
 	switch {
-	case network == "tcp", network == "tcp4", network == "tcp6", isUDP(network):
+	case isTCP(network), isUDP(network):
 		proto, suffix := network[:3], network[3:]
 		if want := fam.suffix(); want != "" && (suffix == "" || suffix == want) {
 			return proto + want, nil
@@ -253,7 +278,7 @@ func (p *Policy) Listen(network, address string) (net.Listener, error) {
 func (p *Policy) ResolveUDPAddr(network, address string) (*net.UDPAddr, error) {
 	// net.ResolveUDPAddr takes "" to mean "udp".
 	if network == "" {
-		network = "udp"
+		network = NetworkUDP
 	}
 	n, err := p.Network(network)
 	if err != nil {
