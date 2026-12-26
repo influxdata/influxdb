@@ -969,11 +969,9 @@ func (c *CommandLine) writeCSV(response *client.Response, w io.Writer) {
 			}
 		}
 
-		// Create a tabbed writer for each result as they won't always line up
-		rows := c.formatResults(result, "\t", suppressHeaders)
-		for _, r := range rows {
-			csvw.Write(strings.Split(r, "\t"))
-		}
+		c.formatResults(result, suppressHeaders, func(fields []string) {
+			csvw.Write(fields)
+		})
 	}
 	csvw.Flush()
 }
@@ -1006,19 +1004,15 @@ func (c *CommandLine) writeColumns(response *client.Response, w io.Writer) {
 			fmt.Fprintln(writer, "")
 		}
 
-		rows := c.formatResults(result, "\t", suppressHeaders)
-		for _, r := range rows {
-			fmt.Fprintln(writer, r)
-		}
-
+		c.formatResults(result, suppressHeaders, func(fields []string) {
+			fmt.Fprintln(writer, strings.Join(fields, "\t"))
+		})
 	}
 	writer.Flush()
 }
 
-// formatResults will behave differently if you are formatting for columns or csv
-func (c *CommandLine) formatResults(result client.Result, separator string, suppressHeaders bool) []string {
-	rows := []string{}
-	// Create a tabbed writer for each result as they won't always line up
+// formatResults keeps fields separate so tabs in CSV data remain part of the field.
+func (c *CommandLine) formatResults(result client.Result, suppressHeaders bool, writeRow func([]string)) {
 	for i, row := range result.Series {
 		// gather tags
 		tags := []string{}
@@ -1044,23 +1038,21 @@ func (c *CommandLine) formatResults(result client.Result, separator string, supp
 
 		// Output a line separator if we have more than one set or results and format is column
 		if i > 0 && c.Format == "column" && !suppressHeaders {
-			rows = append(rows, "")
+			writeRow(nil)
 		}
 
 		// If we are column format, we break out the name/tag to separate lines
 		if c.Format == "column" && !suppressHeaders {
 			if row.Name != "" {
-				n := fmt.Sprintf("name: %s", row.Name)
-				rows = append(rows, n)
+				writeRow([]string{"name: " + row.Name})
 			}
 			if len(tags) > 0 {
-				t := fmt.Sprintf("tags: %s", (strings.Join(tags, ", ")))
-				rows = append(rows, t)
+				writeRow([]string{"tags: " + strings.Join(tags, ", ")})
 			}
 		}
 
 		if !suppressHeaders {
-			rows = append(rows, strings.Join(columnNames, separator))
+			writeRow(columnNames)
 		}
 
 		// if format is column, write dashes under each column
@@ -1069,7 +1061,7 @@ func (c *CommandLine) formatResults(result client.Result, separator string, supp
 			for _, columnName := range columnNames {
 				lines = append(lines, strings.Repeat("-", len(columnName)))
 			}
-			rows = append(rows, strings.Join(lines, separator))
+			writeRow(lines)
 		}
 
 		for _, v := range row.Values {
@@ -1086,10 +1078,9 @@ func (c *CommandLine) formatResults(result client.Result, separator string, supp
 			for _, vv := range v {
 				values = append(values, interfaceToString(vv))
 			}
-			rows = append(rows, strings.Join(values, separator))
+			writeRow(values)
 		}
 	}
-	return rows
 }
 
 func interfaceToString(v interface{}) string {
