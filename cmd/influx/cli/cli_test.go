@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bufio"
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -685,6 +686,29 @@ const (
 	warnTextDB0RP0    = `partial results for db0.rp0: db0: timeout`
 	warnTextDB1RP0    = `partial results for db1.rp0: db1: refused`
 )
+
+func TestCommandLine_FormatResponse_CSV_PreservesTabs(t *testing.T) {
+	t.Parallel()
+
+	row := models.Row{
+		Name:    "demo",
+		Columns: []string{"text", "count"},
+		Values:  [][]interface{}{{"alpha\tbeta", 1}, {"\t", 2}},
+	}
+	resp := &client.Response{Results: []client.Result{{Series: []models.Row{row}}}}
+	c := cli.New(CLIENT_VERSION)
+	c.Format = "csv"
+	var buf bytes.Buffer
+	c.FormatResponse(resp, &buf)
+
+	records, err := csv.NewReader(&buf).ReadAll()
+	require.NoError(t, err)
+	require.Equal(t, [][]string{
+		{"name", "text", "count"},
+		{"demo", "alpha\tbeta", "1"},
+		{"demo", "\t", "2"},
+	}, records)
+}
 
 // TestCommandLine_FormatResponse_Column_PartialMeasurements verifies that
 // when SHOW MEASUREMENTS returns partial results — some measurement rows plus
