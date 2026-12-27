@@ -675,32 +675,50 @@ async fn cached_range_reads_match_object_store_semantics() {
     let cache_request = CacheRequest::create_immediate_mode_cache_request(path.clone(), to_cache);
     oracle.register(cache_request);
 
-    let get = |range: GetRange| {
+    // Returns the range the cache reports alongside the bytes it served, so both halves of the
+    // `ObjectStore` range contract can be checked.
+    let get = |range: Option<GetRange>| {
         let store = Arc::clone(&cached_store);
         let path = path.clone();
         async move {
-            store
+            let result = store
                 .get_opts(
                     &path,
                     GetOptions {
-                        range: Some(range),
+                        range,
                         ..Default::default()
                     },
                 )
                 .await
-                .unwrap()
-                .bytes()
-                .await
-                .unwrap()
+                .unwrap();
+            let reported = result.range.clone();
+            let bytes = result.bytes().await.unwrap();
+            (reported, bytes)
         }
     };
 
     // Suffix(n) is the last n bytes, not the first n
-    assert_eq!(&get(GetRange::Suffix(5)).await[..], b"world");
+    let (range, bytes) = get(Some(GetRange::Suffix(5))).await;
+    assert_eq!(range, 6..11);
+    assert_eq!(&bytes[..], b"world");
+
     // Offset(n) is everything from byte n to the end
-    assert_eq!(&get(GetRange::Offset(6)).await[..], b"world");
+    let (range, bytes) = get(Some(GetRange::Offset(6))).await;
+    assert_eq!(range, 6..11);
+    assert_eq!(&bytes[..], b"world");
+
     // Bounded is the exact range
-    assert_eq!(&get(GetRange::Bounded(0..5)).await[..], b"hello");
+    let (range, bytes) = get(Some(GetRange::Bounded(0..5))).await;
+    assert_eq!(range, 0..5);
+    assert_eq!(&bytes[..], b"hello");
+
     // a bounded range past the end is clamped to the object length
-    assert_eq!(&get(GetRange::Bounded(6..100)).await[..], b"world");
+    let (range, bytes) = get(Some(GetRange::Bounded(6..100))).await;
+    assert_eq!(range, 6..11);
+    assert_eq!(&bytes[..], b"world");
+
+    // an un-ranged read reports the whole object
+    let (range, bytes) = get(None).await;
+    assert_eq!(range, 0..11);
+    assert_eq!(&bytes[..], b"hello world");
 }

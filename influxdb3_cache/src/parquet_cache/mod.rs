@@ -744,24 +744,23 @@ impl ObjectStore for MemCachedObjectStore {
         if let Some(state) = self.cache.get(location) {
             let GetOptions { range, .. } = options;
             let v = state.value().await?;
-            let bytes = range
-                .map(|r| r.as_range(v.data.len() as u64))
+            let len = v.data.len() as u64;
+            // Resolve the requested range once and carry it through, so that a cache hit reports
+            // the same `GetResult::range` as the inner store would. An un-ranged read covers the
+            // whole object.
+            let range = range
+                .map(|r| r.as_range(len))
                 .transpose()
                 .map_err(|source| Error::Generic {
                     store: STORE_NAME,
                     source: Box::new(source),
                 })?
-                .map_or_else(
-                    || v.data.clone(),
-                    |r| {
-                        let r_usize = (r.start as usize)..(r.end as usize);
-                        v.data.slice(r_usize)
-                    },
-                );
+                .unwrap_or(0..len);
+            let bytes = v.data.slice((range.start as usize)..(range.end as usize));
             Ok(GetResult {
                 payload: GetResultPayload::Stream(futures::stream::iter([Ok(bytes)]).boxed()),
                 meta: v.meta.clone(),
-                range: 0..v.data.len() as u64,
+                range,
                 attributes: Default::default(),
             })
         } else {
