@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "arrow_util"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "ahash 0.8.16",
  "arrow",
@@ -539,7 +539,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "authz"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "assert_matches",
  "async-trait",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "backoff"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "rand 0.9.4",
  "snafu 0.9.0",
@@ -1027,7 +1027,7 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
 name = "catalog_cache"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "bytes",
  "criterion 0.8.2",
@@ -1182,14 +1182,14 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "cli_types"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "tokio",
 ]
 
 [[package]]
 name = "client_util"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "http 1.6.0",
  "iox_http_util",
@@ -1368,9 +1368,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bforest"
-version = "0.135.11"
+version = "0.135.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "623f68af32e80294d3b979a94c06d56124891cb6d1fe9a125535cdc5d618505a"
+checksum = "dc448af2ea4634a6e0d19ff215c4bc0b8d3aec00de085666b1ae0ee83337de29"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -1378,9 +1378,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bitset"
-version = "0.135.11"
+version = "0.135.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9787d9909b83e3285efd86d3bed3957ea93d8f5a6aedb0598fb474ea019ec187"
+checksum = "78d480b52a97ad8f60578acb36a9dcefad5c4210bd333ab19ab7dbff7b6867d7"
 dependencies = [
  "serde",
  "serde_derive",
@@ -1389,9 +1389,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-entity"
-version = "0.135.11"
+version = "0.135.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d76fca35f3d807525c4fbd84907641d20a148f4b4b498b25716feb2500aa8088"
+checksum = "8b55458bd6a0f6d43089074f08414fd4e95db6c972e649827d14f2f080fb4a0b"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "data_types"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow-buffer",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion_util"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "assert_matches",
  "async-trait",
@@ -2516,7 +2516,7 @@ dependencies = [
 
 [[package]]
 name = "dml"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow_util",
  "data_types",
@@ -2623,12 +2623,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "error_reporting"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "datafusion",
  "snafu 0.9.0",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "executor"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "futures",
  "metric",
@@ -2721,7 +2721,7 @@ dependencies = [
 
 [[package]]
 name = "flightsql"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow-flight",
@@ -2934,7 +2934,7 @@ dependencies = [
 
 [[package]]
 name = "futures_test_utils"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "clap",
  "futures",
@@ -2945,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "generated_types"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "bytes",
  "pbjson",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb2_client"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "bytes",
  "futures",
@@ -3630,7 +3630,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "arrow",
@@ -3729,7 +3729,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_authz"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "authz",
@@ -3747,7 +3747,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_cache"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "arrow",
@@ -3782,7 +3782,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_catalog"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "ahash 0.8.16",
  "anyhow",
@@ -3840,7 +3840,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_clap_blocks"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_client"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "bytes",
  "flate2",
@@ -3898,7 +3898,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_commands"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3926,7 +3926,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_id"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "criterion 0.5.1",
  "indexmap 2.14.2",
@@ -3938,7 +3938,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_internal_api"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3959,7 +3959,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_operator_socket"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "http-body-util",
  "hyper 1.11.1",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_process"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "iox_time",
  "uuid",
@@ -3986,7 +3986,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_processing_engine"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -4035,7 +4035,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_processing_engine_telemetry"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "hashbrown 0.14.5",
  "influxdb3_catalog",
@@ -4045,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_py_api"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -4069,7 +4069,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_query_executor"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "arrow",
@@ -4120,7 +4120,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_server"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "arrow",
@@ -4207,7 +4207,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_shutdown"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "futures",
  "futures-util",
@@ -4222,7 +4222,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_startup"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "chrono",
  "observability_deps",
@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_sys_events"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -4251,7 +4251,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_system_tables"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -4283,7 +4283,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_telemetry"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "futures",
  "futures-util",
@@ -4304,7 +4304,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_test_helpers"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4317,7 +4317,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_types"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4337,7 +4337,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_wal"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "bitcode",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb3_write"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "arrow",
@@ -4439,7 +4439,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb_influxql_parser"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "assert_matches",
  "chrono",
@@ -4456,7 +4456,7 @@ dependencies = [
 
 [[package]]
 name = "influxdb_iox_client"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow-flight",
@@ -4485,7 +4485,7 @@ dependencies = [
 
 [[package]]
 name = "ingester_query_grpc"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "base64 0.22.1",
  "data_types",
@@ -4540,7 +4540,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "174362052ac8354d7e0c8be593872c476f204f83e6c4987d9ba760a3d801de26"
 dependencies = [
  "io-lifetimes 3.0.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4557,7 +4557,7 @@ checksum = "b28156deaa5fb6c0f06c23351eefb194a4bc8e3a0e934c3cb13ff8496aa30481"
 
 [[package]]
 name = "iox_http"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "assert_matches",
  "async-trait",
@@ -4577,7 +4577,7 @@ dependencies = [
 
 [[package]]
 name = "iox_http_util"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "futures",
  "http 1.6.0",
@@ -4588,7 +4588,7 @@ dependencies = [
 
 [[package]]
 name = "iox_query"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow_util",
@@ -4637,7 +4637,7 @@ dependencies = [
 
 [[package]]
 name = "iox_query_influxql"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "assert_matches",
@@ -4664,7 +4664,7 @@ dependencies = [
 
 [[package]]
 name = "iox_query_influxql_rewrite"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "influxdb_influxql_parser",
  "thiserror 2.0.18",
@@ -4672,7 +4672,7 @@ dependencies = [
 
 [[package]]
 name = "iox_query_params"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "assert_matches",
@@ -4686,7 +4686,7 @@ dependencies = [
 
 [[package]]
 name = "iox_query_udf"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "datafusion-udf-wasm-host",
  "datafusion-udf-wasm-query",
@@ -4697,7 +4697,7 @@ dependencies = [
 
 [[package]]
 name = "iox_system_tables"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "async-trait",
@@ -4707,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "iox_time"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "chrono",
  "parking_lot",
@@ -4716,7 +4716,7 @@ dependencies = [
 
 [[package]]
 name = "iox_v1_query_api"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "anyhow",
  "arrow",
@@ -4767,7 +4767,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4820,7 +4820,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jemalloc_pprof_http"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "http-body-util",
  "hyper 1.11.1",
@@ -4833,7 +4833,7 @@ dependencies = [
 
 [[package]]
 name = "jemalloc_stats"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "futures",
  "snafu 0.9.0",
@@ -5026,7 +5026,7 @@ dependencies = [
 
 [[package]]
 name = "linear_buffer"
-version = "3.11.11"
+version = "3.11.12"
 
 [[package]]
 name = "linux-raw-sys"
@@ -5064,7 +5064,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "logfmt"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "humantime",
  "parking_lot",
@@ -5160,14 +5160,14 @@ dependencies = [
 
 [[package]]
 name = "metric"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "parking_lot",
 ]
 
 [[package]]
 name = "metric_exporters"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "metric",
  "mockito",
@@ -5292,7 +5292,7 @@ checksum = "9252111cf132ba0929b6f8e030cac2a24b507f3a4d6db6fb2896f27b354c714b"
 
 [[package]]
 name = "mutable_batch"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow_util",
@@ -5310,7 +5310,7 @@ dependencies = [
 
 [[package]]
 name = "mutable_batch_lp"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow_util",
  "assert_matches",
@@ -5326,7 +5326,7 @@ dependencies = [
 
 [[package]]
 name = "mutable_batch_pb"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow_util",
  "criterion 0.8.2",
@@ -5579,7 +5579,7 @@ dependencies = [
 
 [[package]]
 name = "object_store_limit"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5591,7 +5591,7 @@ dependencies = [
 
 [[package]]
 name = "object_store_mem_cache"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "bincode",
@@ -5619,7 +5619,7 @@ dependencies = [
 
 [[package]]
 name = "object_store_metrics"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "bloom2",
@@ -5644,7 +5644,7 @@ dependencies = [
 
 [[package]]
 name = "object_store_mock"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5658,7 +5658,7 @@ dependencies = [
 
 [[package]]
 name = "object_store_size_hinting"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "chrono",
  "http 1.6.0",
@@ -5668,7 +5668,7 @@ dependencies = [
 
 [[package]]
 name = "object_store_utils"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "backon",
@@ -5684,7 +5684,7 @@ dependencies = [
 
 [[package]]
 name = "observability_deps"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "tracing",
 ]
@@ -5758,7 +5758,7 @@ dependencies = [
 
 [[package]]
 name = "panic_logging"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "metric",
  "test_helpers",
@@ -5833,7 +5833,7 @@ dependencies = [
 
 [[package]]
 name = "parquet_file"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow_util",
@@ -5864,7 +5864,7 @@ dependencies = [
 
 [[package]]
 name = "partition"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "assert_matches",
@@ -6161,7 +6161,7 @@ dependencies = [
 
 [[package]]
 name = "predicate"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "async-trait",
@@ -6433,9 +6433,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-interpreter"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1510b66d7a8c8bd9f906bea02fcc90c2ca72e34c9620ae23180d55037c2f833"
+checksum = "4d19ab9d89d196b3b1d827935fcfef565f8e010db15ebcb405da56808e3d44cc"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -6445,9 +6445,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-macros"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05d8e379d86b1edcfbad8cc4cbde6cd24c23e687bbc2ca9f5550b2135b43d434"
+checksum = "acd57f6e57043853f0dc346bd15bc561eb08e0900e72f533a383871974328a34"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6514,7 +6514,7 @@ dependencies = [
 
 [[package]]
 name = "query_functions"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "chrono",
@@ -7048,7 +7048,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7125,7 +7125,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7189,7 +7189,7 @@ dependencies = [
 
 [[package]]
 name = "schema"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "base64 0.22.1",
@@ -7373,7 +7373,7 @@ dependencies = [
 
 [[package]]
 name = "service_common"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow-flight",
@@ -7387,7 +7387,7 @@ dependencies = [
 
 [[package]]
 name = "service_grpc_flight"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow",
  "arrow-flight",
@@ -7463,7 +7463,7 @@ dependencies = [
 
 [[package]]
 name = "sharder"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "criterion 0.8.2",
  "data_types",
@@ -7980,7 +7980,7 @@ dependencies = [
 
 [[package]]
 name = "table_batch"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "arrow_util",
  "bitvec",
@@ -8024,7 +8024,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8067,7 +8067,7 @@ dependencies = [
 
 [[package]]
 name = "test_helpers"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "dotenvy",
@@ -8086,7 +8086,7 @@ dependencies = [
 
 [[package]]
 name = "test_helpers_authz"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "futures",
  "generated_types",
@@ -8361,7 +8361,7 @@ dependencies = [
 
 [[package]]
 name = "tokio_metrics_bridge"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "metric",
  "parking_lot",
@@ -8370,7 +8370,7 @@ dependencies = [
 
 [[package]]
 name = "tokio_watchdog"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "metric",
  "test_helpers",
@@ -8594,7 +8594,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tower_trailer"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "futures",
  "http 1.6.0",
@@ -8606,7 +8606,7 @@ dependencies = [
 
 [[package]]
 name = "trace"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "chrono",
  "parking_lot",
@@ -8616,7 +8616,7 @@ dependencies = [
 
 [[package]]
 name = "trace_exporters"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "async-trait",
  "chrono",
@@ -8633,7 +8633,7 @@ dependencies = [
 
 [[package]]
 name = "trace_http"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "bytes",
  "futures",
@@ -8728,7 +8728,7 @@ dependencies = [
 
 [[package]]
 name = "tracker"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "futures",
  "hashbrown 0.14.5",
@@ -8748,7 +8748,7 @@ dependencies = [
 
 [[package]]
 name = "trogging"
-version = "3.11.11"
+version = "3.11.12"
 dependencies = [
  "clap",
  "logfmt",
@@ -9153,9 +9153,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3059629769d95e301589c3211149aa64f76e5792556e0b6dad5d45c9c62cb1d8"
+checksum = "b3899b4efc95957811d57dd6ea9ed6d8aec57d34d62bccefa2fd2bc9c80f4d3b"
 dependencies = [
  "addr2line 0.26.1",
  "async-trait",
@@ -9193,9 +9193,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-environ"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f25844ee95522f697b1fa2c5ed6c4fd6962e35388de10c1267b29967a9b0f46e"
+checksum = "83a724270b937068f2221b13de8d18af85a3d59768dba927658da8cb40431d04"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -9222,9 +9222,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-macro"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9def04a9272e11a13f4dd579d784d681470f84739cb8b778d130eba5dd6efcba"
+checksum = "1013efc41b90993495a331ae926c9a27ff054cd62019d740a07f52ab1bea32d0"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -9237,15 +9237,15 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-util"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "357ba204c96ff48acd8597d18dad31aba5a5f5f438838d6df81aa74b6cbf4791"
+checksum = "287afba6e43c1140bad83f1099105828b803c5a92582ffffe6729c1b38f6dd5b"
 
 [[package]]
 name = "wasmtime-internal-core"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f3e8ce1ba03e2bb9514396f51c5379f01d3c8713664b3dc90f5484ed8c62eaf"
+checksum = "a2b1a3d30cbdf4f0a7acc07969f150d5d0a8e6bfe67a6a3e93a7f2fe40a33837"
 dependencies = [
  "hashbrown 0.17.0",
  "libm",
@@ -9254,9 +9254,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-fiber"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4b74a1f1a89f159db012ba8453e0b542444bd49b7c2d9a419fd2d6c552d0fce"
+checksum = "3a9b7ecf55cefcc201634df0f614bf95675663f96ae7474ab94e6a2fe370e66b"
 dependencies = [
  "cc",
  "libc",
@@ -9268,9 +9268,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-debug"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ee2ad6f8cadcac1f8478099aef284afdbb089d1bc4b3e0c64e7270a47d33d8a"
+checksum = "2a0483299eec1a5b65e5bbe5fda15686669cc04d2c10bfea58eda1a0f01138d4"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -9278,9 +9278,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "435d8bd2dea07593271c9869b5e968be7a1afbe936b20447061d3f7262e1032f"
+checksum = "5c614317b1f7b479997e0218858f1e8d4eac06cd268e67ea8eca41e97a3e83bd"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -9289,9 +9289,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-unwinder"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d324ca6683cfc1c92638f8a4431324173c19d0571f78c76be35987a0531b798"
+checksum = "46f232a76e5517fc321ecc04732231ee15619c14e6a4b4d39af5bfb5d1527757"
 dependencies = [
  "log",
  "object 0.39.1",
@@ -9300,9 +9300,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f27097b3202522e4690c4c5cbc538d28aab6dd4ab7a6121da95144d8d14e3d14"
+checksum = "a47e96ac563248b3e004bdcf3594e5d579833f34a8fc70f06e84e1749bef47cd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9311,9 +9311,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-wit-bindgen"
-version = "48.0.11"
+version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8791ea51c28020e9379ddafe35d694a419a8af137eb7c9c097770275fcb25f5"
+checksum = "3616eeea24aaab2d64dab0855627a71aed64f8748d7321b4f844d032f4fc1db7"
 dependencies = [
  "anyhow",
  "bitflags 2.11.1",
@@ -9463,7 +9463,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
