@@ -227,6 +227,12 @@ fn build_snapshot(
     new_snapshot
 }
 
+fn add_removed_files(snapshot: &mut PersistedSnapshot, parquet_files: Vec<ParquetFile>) {
+    let mut db_tables = DatabaseTables::default();
+    db_tables.tables.insert(TableId::from(0), parquet_files);
+    snapshot.removed_files.insert(DbId::from(0), db_tables);
+}
+
 fn build_parquet_files(prefix: &str, num_files: u32) -> Vec<ParquetFile> {
     let parquet_files: Vec<ParquetFile> = (0..num_files)
         .map(|i| ParquetFile {
@@ -519,4 +525,72 @@ fn test_new_from_checkpoints_pending_removed_missing_db() {
 
     let (file_count, _, _) = persisted_files.get_metrics();
     assert_eq!(0, file_count);
+}
+
+#[test]
+fn test_new_from_persisted_snapshots_applies_oldest_first() {
+    // The older snapshot adds two files, and the newer snapshot removes them
+    // and adds one live file. `load_snapshots` returns snapshots newest-first,
+    // so pass the newer snapshot first.
+    let expired_files = build_parquet_files("expired_", 2);
+    let live_files = build_parquet_files("live_", 1);
+
+    let older = build_snapshot(expired_files.clone(), 1, 1, 1);
+    let mut newer = build_snapshot(live_files, 2, 2, 2);
+    add_removed_files(&mut newer, expired_files);
+
+    let persisted_files =
+        PersistedFiles::new_from_persisted_snapshots(None, Arc::new(vec![newer, older]));
+
+    let (file_count, size_mb, row_count) = persisted_files.get_metrics();
+    assert_eq!(1, file_count);
+    assert!((size_mb - 0.05).abs() < 0.0001); // 1 file * 50_000 bytes
+    assert_eq!(10, row_count);
+
+    let remaining = persisted_files.get_files(DbId::from(0), TableId::from(0));
+    assert_eq!(1, remaining.len());
+    assert!(remaining[0].path.starts_with("/random/path/live_"));
+}
+
+#[test]
+fn test_new_from_checkpoints_and_snapshots_applies_additional_oldest_first() {
+    let checkpoint_files = build_parquet_files("checkpoint_", 1);
+    let checkpoint = build_checkpoint("2025-01", checkpoint_files, vec![]);
+
+    // Additional snapshots are ordered newest-first (load_snapshots_after
+    // preserves load_snapshots order). The older snapshot adds two files and
+    // the newer snapshot removes them and adds one live file.
+    let expired_files = build_parquet_files("expired_", 2);
+    let older = build_snapshot(expired_files.clone(), 10, 10, 10);
+    let mut newer = build_snapshot(build_parquet_files("live_", 1), 11, 11, 11);
+    add_removed_files(&mut newer, expired_files);
+
+    let persisted_files = PersistedFiles::new_from_checkpoints_and_snapshots(
+        None,
+        vec![checkpoint],
+        vec![newer, older],
+    );
+
+    let (file_count, size_mb, row_count) = persisted_files.get_metrics();
+    assert_eq!(2, file_count); // 1 from checkpoint + 1 live
+    assert!((size_mb - 0.1).abs() < 0.0001); // 2 files * 50_000 bytes
+    assert_eq!(20, row_count);
+
+    let remaining = persisted_files.get_files(DbId::from(0), TableId::from(0));
+    assert_eq!(2, remaining.len());
+    assert!(
+        remaining
+            .iter()
+            .any(|f| f.path.starts_with("/random/path/checkpoint_"))
+    );
+    assert!(
+        remaining
+            .iter()
+            .any(|f| f.path.starts_with("/random/path/live_"))
+    );
+    assert!(
+        !remaining
+            .iter()
+            .any(|f| f.path.starts_with("/random/path/expired_"))
+    );
 }

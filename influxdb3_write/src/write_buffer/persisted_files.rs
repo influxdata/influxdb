@@ -341,6 +341,11 @@ struct Inner {
 impl Inner {
     /// Create from persisted snapshots via shared Arc reference.
     ///
+    /// `persisted_snapshots` are ordered newest-first, as returned by
+    /// [`crate::persister::Persister::load_snapshots`]. They are applied
+    /// oldest-first so that a snapshot's `removed_files` is processed after the
+    /// files it removes have been added by the earlier snapshots.
+    ///
     /// Uses reference-based iteration to avoid consuming the Arc'd Vec,
     /// allowing the same snapshot data to be shared with other consumers.
     pub(crate) fn new_from_persisted_snapshots(
@@ -350,18 +355,20 @@ impl Inner {
             snapshot_count = persisted_snapshots.len(),
             "new_from_persisted_snapshots: starting"
         );
-        let mut file_count = 0;
+        let mut file_count: u64 = 0;
         let mut size_in_mb = 0.0;
         let mut row_count = 0;
 
-        let files = persisted_snapshots.iter().fold(
+        let files = persisted_snapshots.iter().rev().fold(
             hashbrown::HashMap::new(),
             |mut files, persisted_snapshot| {
                 size_in_mb += as_mb(persisted_snapshot.parquet_size_bytes);
                 row_count += persisted_snapshot.row_count;
-                let (parquet_files_added, removed_size, removed_row_count) =
+                let (parquet_files_added, parquet_files_removed, removed_size, removed_row_count) =
                     update_persisted_files_with_snapshot(true, persisted_snapshot, &mut files);
-                file_count += parquet_files_added;
+                file_count = file_count
+                    .saturating_add(parquet_files_added)
+                    .saturating_sub(parquet_files_removed);
                 size_in_mb -= as_mb(removed_size);
                 row_count = row_count.saturating_sub(removed_row_count);
                 files
@@ -382,6 +389,11 @@ impl Inner {
     }
 
     /// Create from checkpoints and additional (newer) snapshots.
+    ///
+    /// `additional_snapshots` are ordered newest-first, as returned by
+    /// [`crate::persister::Persister::load_snapshots_after`]. They are applied
+    /// oldest-first so that a snapshot's `removed_files` is processed after the
+    /// files it removes have been added by the earlier snapshots.
     pub(crate) fn new_from_checkpoints_and_snapshots(
         mut checkpoints: Vec<PersistedSnapshotCheckpoint>,
         additional_snapshots: Vec<PersistedSnapshot>,
@@ -404,8 +416,9 @@ impl Inner {
         // Convert merged checkpoint to Inner, or start with empty
         let mut inner = merged_checkpoint.map(Inner::from).unwrap_or_default();
 
-        // Apply additional snapshots
-        for snapshot in additional_snapshots {
+        // Apply additional snapshots oldest-first so that a snapshot's
+        // removed_files is processed after the files it removes are added.
+        for snapshot in additional_snapshots.into_iter().rev() {
             inner.add_persisted_snapshot(snapshot);
         }
 
@@ -425,13 +438,16 @@ impl Inner {
     pub(crate) fn add_persisted_snapshot(&mut self, persisted_snapshot: PersistedSnapshot) {
         self.parquet_files_row_count += persisted_snapshot.row_count;
         self.parquet_files_size_mb += as_mb(persisted_snapshot.parquet_size_bytes);
-        let (file_count, removed_file_size, removed_row_count) =
+        let (files_added, files_removed, removed_file_size, removed_row_count) =
             update_persisted_files_with_snapshot(false, &persisted_snapshot, &mut self.files);
         self.parquet_files_row_count = self
             .parquet_files_row_count
             .saturating_sub(removed_row_count);
         self.parquet_files_size_mb -= as_mb(removed_file_size);
-        self.parquet_files_count += file_count;
+        self.parquet_files_count = self
+            .parquet_files_count
+            .saturating_add(files_added)
+            .saturating_sub(files_removed);
     }
 
     /// Adds a single parquet file to the specified database and table.
@@ -492,7 +508,7 @@ fn as_mb(bytes: u64) -> f64 {
 
 /// Merges parquet files from a [`PersistedSnapshot`] into the db/table hierarchy.
 ///
-/// Returns `(file_count_delta, removed_size_bytes, removed_row_count)`.
+/// Returns `(files_added, files_removed, removed_size_bytes, removed_row_count)`.
 ///
 /// When `initial_load=true` (startup): appends without deduplication.
 /// When `initial_load=false` (runtime): filters duplicates before appending.
@@ -502,8 +518,13 @@ fn update_persisted_files_with_snapshot(
     initial_load: bool,
     persisted_snapshot: &PersistedSnapshot,
     db_to_tables: &mut HashMap<DbId, HashMap<TableId, Vec<ParquetFile>>>,
-) -> (u64, u64, u64) {
-    let (mut file_count, mut removed_size, mut removed_row_count): (u64, u64, u64) = (0, 0, 0);
+) -> (u64, u64, u64, u64) {
+    let (mut file_count, mut removed_count, mut removed_size, mut removed_row_count): (
+        u64,
+        u64,
+        u64,
+        u64,
+    ) = (0, 0, 0, 0);
     persisted_snapshot
         .databases
         .iter()
@@ -566,7 +587,7 @@ fn update_persisted_files_with_snapshot(
                     for file in remove_parquet_files {
                         if let Some(idx) = table_files.iter().position(|f| f.id == file.id) {
                             let file = table_files.swap_remove(idx);
-                            file_count = file_count.saturating_sub(1);
+                            removed_count += 1;
                             removed_size += file.size_bytes;
                             removed_row_count += file.row_count;
                         }
@@ -574,7 +595,7 @@ fn update_persisted_files_with_snapshot(
                 });
         });
 
-    (file_count, removed_size, removed_row_count)
+    (file_count, removed_count, removed_size, removed_row_count)
 }
 
 #[cfg(test)]
