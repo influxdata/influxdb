@@ -29,6 +29,10 @@ ENV CARGO_INCREMENTAL=$CARGO_INCREMENTAL \
     PBS_DATE=$PBS_DATE \
     PBS_VERSION=$PBS_VERSION
 
+ARG RUSTFLAGS
+ENV RUSTFLAGS=$RUSTFLAGS
+ENV RUSTC="rustc"
+
 # obtain python-build-standalone and configure PYO3_CONFIG_FILE
 COPY .circleci /influxdb3/.circleci
 RUN \
